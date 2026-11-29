@@ -122,6 +122,22 @@ make build    # не нужно на MacOS
 - `make down` - останавливает все сервисы
 - `make purge` - очищает все сервисы и их данные
 
+## Обновление роботов FB4
+
+Релиз FB4 — код [fb4-runner](https://github.com/sigizmund993/fb4-runner) и образ прошивки STM32 одной связкой. Апдейтер на роботе (отдельный репозиторий fb4-updater, `/root/fb4-updater`) ставит только изменившееся и откатывается, если раннер нового релиза не заработал. Что перезапускать и что собирать, он берёт из `release.json` раннера; подробно — README fb4-updater.
+
+1. Собрать релиз на хосте (не в Docker: контейнер не видит чекауты):
+
+   ```bash
+   make fb4-release RUNNER=~/fb4-runner FW=~/FootBot4_Firmware/.pio/build/disco_f429zi/firmware.bin
+   ```
+
+   Получится `fb4_releases/r-<дата>-<время>-<git describe раннера>/`: файлы раннера из рабочего дерева (с незакоммиченными правками — тогда в имени `-dirty`), `firmware.bin`, `manifest.json`.
+2. Задать `FB4_UPDATE_TOKEN` в окружении PAcmaCS (`docker-compose.yml` передаёт его в контейнер) — тот же, что в `/root/fb4/data/.env` роботов.
+3. В serviz окно **FB4 Updates**: выбрать релиз (его и раздаёт `fb4_update` по HTTP на :5558), отметить роботов, «Update selected». Ход обновления виден в строке робота, версии роботов — из их телеметрии (`raspberry_status`). «Roll back» возвращает робота на предыдущий релиз.
+
+Процесс `fb4_update` (`fb4_update/main.py`, есть в `Procfile`) получает команды окна через ether signals (`{"fb4_update": {...}}`) и подключается к роботам по TCP `fb4-NN.local:5557`. Настройки — секция `fb4_update` в `config.yml`.
+
 ## Использование на системе MacOS
 
 Вся установка производится кодной командой

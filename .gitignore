@@ -327,3 +327,6 @@ dist
 .codex-tl/
 .claude/
 CLAUDE.md
+
+# FB4 releases (make fb4-release): snapshots of fb4-runner with a firmware image
+fb4_releases/

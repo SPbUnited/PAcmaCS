@@ -29,6 +29,13 @@ control_decoder:
   fb4_command_port: 5555
   fb4_telemetry_port: 5556
 
+# FB4 releases for the robots' updaters (fb4_update/main.py, make fb4-release); FB4_UPDATE_TOKEN from the environment
+fb4_update:
+  http_port: 5558 # the robots download the selected release from here
+  update_port: 5557 # the robots' updaters (TCP)
+  releases_dir: fb4_releases
+  # robot_hosts: {4: "127.0.0.1:15557"} # instead of fb4-NN.local:update_port (tests)
+
 ether:
   api_version: 3
   s_draw_pub_url: ipc:///tmp/ether.draw.xpub

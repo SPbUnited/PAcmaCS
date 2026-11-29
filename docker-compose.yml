@@ -10,6 +10,7 @@ services:
       - VERSION=${VERSION}
       - DIV=${DIV}
       - CTRL=${CTRL}
+      - FB4_UPDATE_TOKEN=${FB4_UPDATE_TOKEN}
     init: true
     tty: true
     userns_mode: "host"
