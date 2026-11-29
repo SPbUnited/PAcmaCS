@@ -162,22 +162,28 @@ const Fb4Updates: Component = {
       renderTimer = undefined;
       const now = performance.now();
 
-      const options = releases.map((r) => r.name);
+      // "" while fb4_update serves nothing: else the select would show its first release as if it were served
+      const options = ["", ...releases.map((r) => r.name)];
       if ([...releaseSelect.options].map((o) => o.value).join("\n") !== options.join("\n")) {
-        releaseSelect.replaceChildren(...options.map((name) => new Option(name, name)));
+        releaseSelect.replaceChildren(...options.map((name) => new Option(name || "Select a release…", name)));
+        releaseSelect.options[0].disabled = true;
       }
-      if (selected !== null && document.activeElement !== releaseSelect) releaseSelect.value = selected;
+      if (document.activeElement !== releaseSelect) releaseSelect.value = selected ?? "";
       const info = releases.find((r) => r.name === selected);
       releaseInfo.textContent = info
         ? `Serving ${info.name}: ${info.files ?? "?"} files, firmware ${info.firmware ?? "?"} (${crc(info.firmware_crc)})`
           + (info.created ? `, made ${info.created}` : "")
-        : "No release in fb4_releases/: make fb4-release RUNNER=~/fb4-runner FW=<firmware.bin>";
+        : releases.length
+          ? "fb4_update serves no release: select one"
+          : "No release in fb4_releases/: make fb4-release RUNNER=~/fb4-runner FW=<firmware.bin>";
 
       const ids = listed(now);
       for (const id of [...checked]) if (!ids.includes(id)) checked.delete(id);
       empty.hidden = ids.length > 0;
       all.checked = ids.length > 0 && ids.every((id) => checked.has(id));
       updateButton.disabled = checked.size === 0 || selected === null;
+      updateButton.title = selected === null ? "No release is served: select one"
+        : checked.size === 0 ? "Tick the robots to update" : `Install ${selected} on the ticked robots`;
 
       tbody.replaceChildren();
       for (const id of ids) {

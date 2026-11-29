@@ -72,6 +72,21 @@ class Releases:
         if save and name is not None:
             (self.path / "selected").write_text(name + "\n")
 
+    def refresh(self) -> None:
+        """The newest release when none is selected or the selected one is gone: fb4_update may start before the
+        first make fb4-release, and nothing could be updated until one was picked by hand."""
+        names = self.names()
+        with self.lock:
+            selected = self.selected
+        if selected not in names:
+            try:
+                self.select(names[0] if names else None, save=False)
+            except (OSError, ValueError) as e:  # being written or removed right now: next time
+                print(f"fb4_update: can't select {names[0]}: {e}", flush=True)
+                return
+            if self.selected != selected:
+                print(f"fb4_update: serving {self.selected} (newest)", flush=True)
+
     def summary(self) -> list[dict]:
         out = []
         for name in self.names():
@@ -86,6 +101,7 @@ class Releases:
 
     def file(self, url_path: str) -> Optional[Path]:
         """The file of the selected release for an HTTP path, None for anything else."""
+        self.refresh()
         with self.lock:
             name, manifest = self.selected, self.manifest
         if name is None or manifest is None:
@@ -237,6 +253,7 @@ def main() -> None:
         if jobs.changed.is_set() or now >= next_snapshot:
             jobs.changed.clear()
             next_snapshot = now + SNAPSHOT_PERIOD_S
+            releases.refresh()
             s_out.send_json({"serviz": "fb4_update", "data": {
                 "releases": releases.summary(), "selected": releases.selected, "jobs": jobs.snapshot()}})
 
