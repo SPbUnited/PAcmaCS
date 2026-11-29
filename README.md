@@ -134,7 +134,7 @@ make build    # не нужно на MacOS
 
    Получится `fb4_releases/r-<дата>-<время>-<git describe раннера>/`: файлы раннера из рабочего дерева (с незакоммиченными правками — тогда в имени `-dirty`), `firmware.bin`, `manifest.json`.
 2. Задать `FB4_UPDATE_TOKEN` в окружении PAcmaCS (`docker-compose.yml` передаёт его в контейнер) — тот же, что в `/root/fb4/data/.env` роботов.
-3. В serviz окно **FB4 Updates**: выбрать релиз (его и раздаёт `fb4_update` по HTTP на :5558), отметить роботов, «Update selected». Ход обновления виден в строке робота, версии роботов — из их телеметрии (`raspberry_status`). «Roll back» возвращает робота на предыдущий релиз.
+3. В serviz компонент **FB4 Updates** (стандартный, `serviz/frontend/src/components/fb4_updates.ts`): выбрать релиз (его и раздаёт `fb4_update` по HTTP на :5558), отметить роботов, «Update selected». Ход обновления виден в строке робота, версии роботов — из их телеметрии (`raspberry_status`). «Roll back» возвращает робота на предыдущий релиз.
 
 Процесс `fb4_update` (`fb4_update/main.py`, есть в `Procfile`) получает команды окна через ether signals (`{"fb4_update": {...}}`) и подключается к роботам по TCP `fb4-NN.local:5557`. Настройки — секция `fb4_update` в `config.yml`.
 

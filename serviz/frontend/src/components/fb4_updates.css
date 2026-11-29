@@ -1,0 +1,78 @@
+.fb4-updates {
+  box-sizing: border-box;
+  height: 100%;
+  overflow: auto;
+  padding: 12px;
+  color: #ddd;
+}
+
+.fb4-updates__controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.fb4-updates__controls label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.fb4-updates__controls select {
+  max-width: 28rem;
+}
+
+.fb4-updates__release,
+.fb4-updates__empty {
+  margin: 10px 0;
+  color: #bbb;
+}
+
+.fb4-updates__robots {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9em;
+}
+
+.fb4-updates__robots th,
+.fb4-updates__robots td {
+  padding: 4px 8px;
+  border-bottom: 1px solid #333;
+  text-align: left;
+  vertical-align: top;
+}
+
+.fb4-updates__robots th {
+  color: #aaa;
+  font-weight: normal;
+}
+
+.fb4-updates__name {
+  font-family: monospace;
+  word-break: break-all;
+}
+
+.fb4-updates__outdated td:nth-child(3) {
+  color: #f4bd6a;
+}
+
+.fb4-updates__stale {
+  opacity: 0.55;
+}
+
+.fb4-updates__job {
+  max-width: 24rem;
+}
+
+.fb4-updates__job--running {
+  color: #72b7ff;
+}
+
+.fb4-updates__job--ok {
+  color: #7addba;
+}
+
+.fb4-updates__job--failed {
+  color: #f38e8d;
+}
