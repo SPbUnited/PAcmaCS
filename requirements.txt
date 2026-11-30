@@ -16,5 +16,6 @@ grpcio-tools
 # serviz
 Flask
 Flask-SocketIO
+Pillow
 gevent
 eventlet
