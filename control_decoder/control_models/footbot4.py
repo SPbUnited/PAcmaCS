@@ -405,12 +405,12 @@ class FB4Decoder(ControlModel):
                 ip = self._wifi_ip(robot["robot_id"], discovered_ips)
                 if ip is None:
                     # The radio box has no GLOBAL_COORDINATES command
-                    print(f"[fb4] robot {robot["robot_id"]} has no WiFi link; relocate skipped")
+                    print(f"[fb4] robot {robot['robot_id']} has no WiFi link; relocate skipped")
                     continue
                 try:
                     self.robot_cmd_socket.sendto(data, (ip, self.command_port))
                 except OSError as error:
-                    print(f"[fb4] send error for robot {robot["robot_id"]} at {ip}: {error}")
+                    print(f"[fb4] send error for robot {robot['robot_id']} at {ip}: {error}")
 
         
 udpies_history: list[tuple[str, int, str]] = []
