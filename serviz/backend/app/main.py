@@ -6,6 +6,7 @@ from flask import Flask, render_template
 from flask_socketio import SocketIO
 
 from blue_green_storage import BGStore
+from robot_camera import register_robot_camera
 
 from argparse import ArgumentParser
 import yaml
@@ -34,6 +35,7 @@ app = Flask(
 )
 app.config["SECRET_KEY"] = "secret!"
 sio = SocketIO(app, cors_allowed_origins="*")
+register_robot_camera(app, sio.async_mode)
 
 version = "version unknown"
 import os
