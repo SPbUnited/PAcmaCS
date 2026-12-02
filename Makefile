@@ -141,9 +141,13 @@ init_npm: no-sudo
 	@echo "=============${NC}"
 	cd serviz/frontend && npm ci && npm run build
 
-# A FB4 release for the robots' updaters: make fb4-release RUNNER=~/fb4-runner FW=<firmware.bin> [NAME=..]
+# A FB4 release for the robots' updaters (the same is the Build of serviz FB4 Updates):
+#   make fb4-release [RUNNER=~/fb4-runner] [FWREPO=~/FootBot4_Firmware]   builds the firmware there (PlatformIO)
+#   make fb4-release [RUNNER=..] FW=<firmware.bin> [NAME=..]               an image built elsewhere
+RUNNER ?= ~/fb4-runner
+FWREPO ?= ~/FootBot4_Firmware
 fb4-release: no-sudo
-	python3 fb4_update/make_release.py --runner $(RUNNER) --firmware $(FW) $(if $(NAME),--name $(NAME))
+	python3 fb4_update/make_release.py --runner $(RUNNER) $(if $(FW),--firmware $(FW),--firmware-repo $(FWREPO)) $(if $(NAME),--name $(NAME))
 
 build_docker: guard_not_mac no-sudo
 	@echo "${BLUE}============="

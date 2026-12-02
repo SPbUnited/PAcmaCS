@@ -34,6 +34,9 @@ fb4_update:
   http_port: 5558 # the robots download the selected release from here
   update_port: 5557 # the robots' updaters (TCP)
   releases_dir: fb4_releases
+  # Build in FB4 Updates: the checkouts it starts with (then the last ones typed); the firmware is built with PlatformIO
+  runner_dir: ~/fb4-runner
+  firmware_dir: ~/FootBot4_Firmware
   # robot_hosts: {4: "127.0.0.1:15557"} # instead of fb4-NN.local:update_port (tests)
 
 ether:

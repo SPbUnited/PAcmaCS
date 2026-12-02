@@ -19,3 +19,6 @@ Flask-SocketIO
 Pillow
 gevent
 eventlet
+
+# fb4_update: builds the FB4 STM32 firmware for a release (its toolchain goes to ~/.platformio on the first build)
+platformio

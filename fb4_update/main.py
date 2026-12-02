@@ -6,6 +6,9 @@
       {"fb4_update": {"action": "update" | "rollback", "robots": [4, 5]}}
       {"fb4_update": {"action": "select", "release": "<name>"}}
       {"fb4_update": {"action": "list"}}
+      {"fb4_update": {"action": "build", "runner": "~/fb4-runner", "firmware": "~/FootBot4_Firmware"}}
+- build: make_release.py in a thread: the firmware built with PlatformIO in its checkout, then the release of the
+  runner's checkout with that image, selected when made. Its output and result go to serviz with the rest.
 - To each robot: TCP fb4-NN.local:5557, one JSON line {"cmd", "token", "http_port"}; its progress lines come
   back and go to serviz with the releases as {"serviz": "fb4_update", "data": {...}} (serviz backend relay_data).
 
@@ -16,6 +19,7 @@ import json
 import os
 import re
 import socket
+import subprocess
 import threading
 import time
 from argparse import ArgumentParser
@@ -27,12 +31,18 @@ from urllib.parse import unquote
 import yaml
 import zmq
 
+try:
+    from fb4_update import make_release
+except ImportError:  # run as fb4_update/main.py
+    import make_release
+
 ROOT = Path(__file__).resolve().parents[1]
 RELEASE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,127}")
 CONNECT_TIMEOUT_S = 5.0
 # A robot's update may stay silent this long: flashing the STM32 and waiting for the runner
 IDLE_TIMEOUT_S = 180.0
 SNAPSHOT_PERIOD_S = 1.0
+BUILD_LOG_LINES = 150  # of a build's output kept for serviz: the compiler's errors are at its end
 
 
 def robot_hostname(robot_id: int) -> str:
@@ -210,6 +220,75 @@ class Jobs:
         self.set(robot_id, cmd=cmd, done=True, ok=False, result=result)
 
 
+class Builder:
+    """One release build at a time from the checkouts typed in serviz; the paths are kept for the next one."""
+
+    def __init__(self, releases: Releases, defaults: dict[str, str], changed: threading.Event) -> None:
+        self.releases = releases
+        self.changed = changed
+        self.saved = releases.path / "build.json"
+        self.lock = threading.Lock()
+        self.paths = dict(defaults)
+        try:
+            self.paths.update({k: v for k, v in json.loads(self.saved.read_text()).items()
+                               if k in defaults and isinstance(v, str)})
+        except (OSError, ValueError, AttributeError):
+            pass
+        self.running = False
+        self.done: Optional[dict] = None  # {"ok", "result", "time"} of the last build
+        self.log: list[str] = []
+
+    def snapshot(self) -> dict:
+        with self.lock:
+            return {**self.paths, "running": self.running, **(self.done or {}), "log": list(self.log)}
+
+    def say(self, line: str) -> None:
+        with self.lock:
+            self.log.append(line)
+            del self.log[:-BUILD_LOG_LINES]
+
+    def start(self, runner: object, firmware: object) -> None:
+        if not isinstance(runner, str) or not isinstance(firmware, str) or not runner.strip() or not firmware.strip():
+            with self.lock:
+                if not self.running:
+                    self.done = {"ok": False, "result": "failed: type the runner's and the firmware's checkouts",
+                                 "time": time.time()}
+            self.changed.set()
+            return
+        with self.lock:
+            if self.running:
+                return
+            self.running, self.done, self.log = True, None, []
+            self.paths = {"runner": runner.strip(), "firmware": firmware.strip()}
+        try:
+            self.releases.path.mkdir(parents=True, exist_ok=True)
+            self.saved.write_text(json.dumps(self.paths) + "\n")
+        except OSError as e:
+            self.say(f"can't keep the paths in {self.saved}: {e}")
+        self.changed.set()
+        threading.Thread(target=self.run, daemon=True, name="build").start()
+
+    def run(self) -> None:
+        runner = Path(self.paths["runner"]).expanduser()
+        firmware = Path(self.paths["firmware"]).expanduser()
+        try:
+            make_release.read_rules(runner)  # before the firmware's build: a minute for nothing else
+            image = make_release.build_firmware(firmware, log=self.say)
+            target = make_release.make_release(runner, image, None, None, self.releases.path, log=self.say)
+            self.releases.select(target.name)
+            ok, result = True, f"made {target.name}, served now"
+        except (OSError, ValueError, subprocess.CalledProcessError) as e:
+            stderr = getattr(e, "stderr", None)
+            ok, result = False, f"failed: {e}" + (f": {stderr.decode(errors='replace').strip()}" if stderr else "")
+        except Exception as e:  # anything else of a build must not take fb4_update down
+            ok, result = False, f"failed: {type(e).__name__}: {e}"
+        print(f"fb4_update: build {result}", flush=True)
+        self.say(result)
+        with self.lock:
+            self.running, self.done = False, {"ok": ok, "result": result, "time": time.time()}
+        self.changed.set()
+
+
 def main() -> None:
     parser = ArgumentParser()
     parser.add_argument("--config", default="config.yml")
@@ -220,6 +299,8 @@ def main() -> None:
     releases = Releases(ROOT / own.get("releases_dir", "fb4_releases"))
     hosts = {int(k): str(v) for k, v in (own.get("robot_hosts") or {}).items()}
     jobs = Jobs(os.environ.get("FB4_UPDATE_TOKEN", ""), int(own.get("update_port", 5557)), http_port, hosts)
+    builder = Builder(releases, {"runner": str(own.get("runner_dir", "~/fb4-runner")),
+                                 "firmware": str(own.get("firmware_dir", "~/FootBot4_Firmware"))}, jobs.changed)
 
     http_server(releases, http_port)
     print(f"fb4_update: http :{http_port}, releases {releases.path}, selected {releases.selected}"
@@ -246,6 +327,8 @@ def main() -> None:
                 elif action == "select":
                     releases.select(command.get("release"))
                     print(f"fb4_update: selected {releases.selected}", flush=True)
+                elif action == "build":
+                    builder.start(command.get("runner"), command.get("firmware"))
                 jobs.changed.set()
             except (ValueError, AttributeError, OSError) as e:
                 print(f"fb4_update: bad command: {e}", flush=True)
@@ -255,7 +338,8 @@ def main() -> None:
             next_snapshot = now + SNAPSHOT_PERIOD_S
             releases.refresh()
             s_out.send_json({"serviz": "fb4_update", "data": {
-                "releases": releases.summary(), "selected": releases.selected, "jobs": jobs.snapshot()}})
+                "releases": releases.summary(), "selected": releases.selected, "jobs": jobs.snapshot(),
+                "build": builder.snapshot()}})
 
 
 if __name__ == "__main__":

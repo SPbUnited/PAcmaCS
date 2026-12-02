@@ -4,7 +4,8 @@ import "./fb4_updates.css";
 
 // The FB4 robots' versions (raspberry_status from their runner, about once a second) and their updates through
 // PAcmaCS fb4_update (fb4_update/main.py): it serves the selected release of fb4_releases/ and drives the robots'
-// fb4-updater. The versions are the fields 11..16 of RaspberryStatus.
+// fb4-updater. The versions are the fields 11..16 of RaspberryStatus. Build makes a release there: the firmware is
+// built with PlatformIO in its checkout, then the release of the runner's checkout with it (make_release.py).
 
 const ROBOT_COUNT = 16;
 
@@ -56,6 +57,16 @@ interface Job {
   time?: number;
 }
 
+interface Build {
+  runner?: string;
+  firmware?: string;
+  running?: boolean;
+  ok?: boolean;
+  result?: string;
+  time?: number;
+  log?: string[];
+}
+
 interface ReleaseInfo {
   name: string;
   created?: string;
@@ -97,6 +108,15 @@ const Fb4Updates: Component = {
     const panel = document.createElement("section");
     panel.className = "fb4-updates";
     panel.innerHTML = `
+      <form class="fb4-updates__build">
+        <label>Runner <input name="runner" placeholder="~/fb4-runner" spellcheck="false"
+          aria-label="fb4-runner checkout"></label>
+        <label>Firmware <input name="firmware" placeholder="~/FootBot4_Firmware" spellcheck="false"
+          aria-label="FootBot4_Firmware checkout"></label>
+        <button type="submit">Build release</button>
+      </form>
+      <p class="fb4-updates__build-status"></p>
+      <details class="fb4-updates__build-log"><summary>Build output</summary><pre></pre></details>
       <form class="fb4-updates__controls">
         <label>Release <select name="release" aria-label="Release to install"></select></label>
         <button type="submit" disabled>Update selected</button>
@@ -113,7 +133,14 @@ const Fb4Updates: Component = {
     `;
     element.append(panel);
 
-    const form = panel.querySelector("form")!;
+    const buildForm = panel.querySelector<HTMLFormElement>(".fb4-updates__build")!;
+    const runnerInput = buildForm.elements.namedItem("runner") as HTMLInputElement;
+    const firmwareInput = buildForm.elements.namedItem("firmware") as HTMLInputElement;
+    const buildButton = buildForm.querySelector("button")!;
+    const buildStatus = panel.querySelector<HTMLParagraphElement>(".fb4-updates__build-status")!;
+    const buildLog = panel.querySelector<HTMLDetailsElement>(".fb4-updates__build-log")!;
+    const buildPre = buildLog.querySelector("pre")!;
+    const form = panel.querySelector<HTMLFormElement>(".fb4-updates__controls")!;
     const releaseSelect = form.elements.namedItem("release") as HTMLSelectElement;
     const updateButton = form.querySelector("button")!;
     const releaseInfo = panel.querySelector<HTMLParagraphElement>(".fb4-updates__release")!;
@@ -126,6 +153,10 @@ const Fb4Updates: Component = {
     let jobs: Record<string, Job> = {};
     let releases: ReleaseInfo[] = [];
     let selected: string | null = null;
+    let build: Build = {};
+    let buildRequested = false; // until fb4_update reports the build running: no second click
+    let edited = false; // the paths typed here are kept over the ones fb4_update remembers
+    let shownFailure: number | undefined; // the failed build whose output was opened
     let renderTimer: number | undefined;
 
     function scheduleRender() {
@@ -157,10 +188,42 @@ const Fb4Updates: Component = {
       return { text: "", state: "" };
     }
 
+    function renderBuild() {
+      if (!edited) {
+        if (document.activeElement !== runnerInput) runnerInput.value = build.runner ?? "";
+        if (document.activeElement !== firmwareInput) firmwareInput.value = build.firmware ?? "";
+      }
+      const running = build.running === true || buildRequested;
+      buildButton.disabled = running;
+      buildButton.textContent = running ? "Building…" : "Build release";
+      const log = build.log ?? [];
+      buildLog.hidden = log.length === 0;
+      if (build.running) {
+        buildStatus.textContent = `Building: ${log[log.length - 1] ?? ""}`;
+        buildStatus.className = "fb4-updates__build-status fb4-updates__job--running";
+      } else if (build.result) {
+        buildStatus.textContent = build.result;
+        buildStatus.className = `fb4-updates__build-status fb4-updates__job--${build.ok ? "ok" : "failed"}`;
+        if (!build.ok && build.time !== shownFailure) {
+          shownFailure = build.time;
+          buildLog.open = true; // the compiler's errors
+        }
+      } else {
+        buildStatus.textContent = "";
+      }
+      const joined = log.join("\n");
+      if (buildPre.textContent !== joined) {
+        const atEnd = buildPre.scrollTop + buildPre.clientHeight >= buildPre.scrollHeight - 4;
+        buildPre.textContent = joined;
+        if (atEnd) buildPre.scrollTop = buildPre.scrollHeight;
+      }
+    }
+
     function render() {
       window.clearTimeout(renderTimer);
       renderTimer = undefined;
       const now = performance.now();
+      renderBuild();
 
       // "" while fb4_update serves nothing: else the select would show its first release as if it were served
       const options = ["", ...releases.map((r) => r.name)];
@@ -175,7 +238,7 @@ const Fb4Updates: Component = {
           + (info.created ? `, made ${info.created}` : "")
         : releases.length
           ? "fb4_update serves no release: select one"
-          : "No release in fb4_releases/: make fb4-release RUNNER=~/fb4-runner FW=<firmware.bin>";
+          : "No release in fb4_releases/: build one above";
 
       const ids = listed(now);
       for (const id of [...checked]) if (!ids.includes(id)) checked.delete(id);
@@ -247,9 +310,27 @@ const Fb4Updates: Component = {
       releases = Array.isArray(data.releases) ? data.releases.map(fields).filter((r) => text(r.name)) as unknown as ReleaseInfo[] : [];
       selected = text(data.selected) ?? null;
       jobs = fields(data.jobs) as Record<string, Job>;
+      const nextBuild = fields(data.build) as Build;
+      if (nextBuild.running || nextBuild.time !== build.time) buildRequested = false;
+      build = nextBuild;
       scheduleRender();
     }
 
+    for (const input of [runnerInput, firmwareInput]) input.addEventListener("input", () => { edited = true; });
+    buildForm.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const runner = runnerInput.value.trim();
+      const firmware = firmwareInput.value.trim();
+      if (!runner || !firmware) {
+        buildStatus.textContent = "Type the checkouts of fb4-runner and of the firmware";
+        buildStatus.className = "fb4-updates__build-status fb4-updates__job--failed";
+        return;
+      }
+      buildRequested = true;
+      edited = false;
+      sendMessage("send_signal", { fb4_update: { action: "build", runner, firmware } });
+      render();
+    });
     releaseSelect.addEventListener("change", () => {
       sendMessage("send_signal", { fb4_update: { action: "select", release: releaseSelect.value } });
     });

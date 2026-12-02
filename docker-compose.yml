@@ -6,7 +6,11 @@ services:
       - .:/app
       - /tmp:/tmp
       - /run/avahi-daemon:/run/avahi-daemon
+      # fb4_update builds FB4 releases from the checkouts in the home (~/fb4-runner, ~/FootBot4_Firmware) by the
+      # same paths as on the host; PlatformIO keeps its toolchain in ~/.platformio
+      - ${HOME}:${HOME}
     environment:
+      - HOME=${HOME}
       - VERSION=${VERSION}
       - DIV=${DIV}
       - CTRL=${CTRL}

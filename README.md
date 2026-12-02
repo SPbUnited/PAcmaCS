@@ -126,13 +126,18 @@ make build    # не нужно на MacOS
 
 Релиз FB4 — код [fb4-runner](https://github.com/sigizmund993/fb4-runner) и образ прошивки STM32 одной связкой. Апдейтер на роботе (отдельный репозиторий fb4-updater, `/root/fb4-updater`) ставит только изменившееся и откатывается, если раннер нового релиза не заработал. Что перезапускать и что собирать, он берёт из `release.json` раннера; подробно — README fb4-updater.
 
-1. Собрать релиз на хосте (не в Docker: контейнер не видит чекауты):
+1. Собрать релиз — в serviz, окно **FB4 Updates**, верхняя строка: пути к чекаутам раннера и прошивки (по умолчанию `~/fb4-runner` и `~/FootBot4_Firmware`, дальше — последние введённые), «Build release». `fb4_update` сначала собирает прошивку (`pio run -e disco_f429zi`, как CI прошивки) в её чекауте — какая там ветка и правки, такая и прошивка, — затем делает релиз и сразу выбирает его для раздачи. Ошибка компиляции видна в строке под кнопкой, весь вывод — в «Build output». То же из консоли:
 
    ```bash
-   make fb4-release RUNNER=~/fb4-runner FW=~/FootBot4_Firmware/.pio/build/disco_f429zi/firmware.bin
+   make fb4-release [RUNNER=~/fb4-runner] [FWREPO=~/FootBot4_Firmware]   # собрать прошивку и релиз
+   make fb4-release FW=<firmware.bin>                                  # готовый образ
    ```
 
    Получится `fb4_releases/r-<дата>-<время>-<git describe раннера>/`: файлы раннера из рабочего дерева (с незакоммиченными правками — тогда в имени `-dirty`), `firmware.bin`, `manifest.json`.
+
+   - Нужен PlatformIO (`platformio` в `requirements.txt`, в образе Docker есть). Первая сборка скачивает тулчейн в `~/.platformio` — нужен интернет, дальше без него.
+   - Контейнер видит чекауты, потому что `docker-compose.yml` монтирует домашний каталог по тому же пути (`${HOME}:${HOME}`). После обновления PAcmaCS — `make build`.
+   - Для FB4 нужна прошивка с UART-управлением от RPi (ветка `fb4/uart-canfuoco`), а не `main`: без кадров телеметрии STM32 апдейтер откатит релиз.
 2. Задать `FB4_UPDATE_TOKEN` в окружении PAcmaCS (`docker-compose.yml` передаёт его в контейнер) — тот же, что в `/root/fb4/data/.env` роботов.
 3. В serviz компонент **FB4 Updates** (стандартный, `serviz/frontend/src/components/fb4_updates.ts`): выбрать релиз (его и раздаёт `fb4_update` по HTTP на :5558), отметить роботов, «Update selected». Ход обновления виден в строке робота, версии роботов — из их телеметрии (`raspberry_status`). «Roll back» возвращает робота на предыдущий релиз.
 
