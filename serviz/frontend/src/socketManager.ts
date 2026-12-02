@@ -24,3 +24,18 @@ export function subscribeToTopic(topic: string) {
 export function sendMessage(topic: string, payload: any) {
   socket.emit(topic, payload);
 }
+
+let robotStatusWatchers = 0;
+
+socket.on("connect", () => {
+  if (robotStatusWatchers > 0) socket.emit("watch_robot_status", true);
+});
+
+export function watchRobotStatus(listener: (payload: unknown) => void): () => void {
+  bus.on("update_robot_status", listener);
+  if (++robotStatusWatchers === 1 && socket.connected) socket.emit("watch_robot_status", true);
+  return () => {
+    bus.off("update_robot_status", listener);
+    if (--robotStatusWatchers === 0 && socket.connected) socket.emit("watch_robot_status", false);
+  };
+}

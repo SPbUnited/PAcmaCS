@@ -3,10 +3,11 @@ from multiprocessing import Lock
 import time
 from typing import Optional
 from flask import Flask, render_template
-from flask_socketio import SocketIO
+from flask_socketio import SocketIO, join_room, leave_room
 
 from blue_green_storage import BGStore
 from robot_camera import register_robot_camera
+from robot_diagnostics import LOAD_FIELDS, ROBOT_STATUS_ROOM, RobotDiagnostics
 
 from argparse import ArgumentParser
 import yaml
@@ -92,6 +93,16 @@ def update_layer(layer_name: str, data):
                 global last_feed_update
                 last_feed_update = time.time()
 
+def diagnostics_vision_feed():
+    with feed_lock:
+        if time.time() - last_feed_update >= 3:
+            return ()
+    return sprite_store.fetch().get("vision_feed", {}).get("data") or ()
+
+
+robot_diagnostics = RobotDiagnostics(sio.async_mode, diagnostics_vision_feed)
+
+
 def update_telemetry_data(data):
     telemetry_store.write(data)
 
@@ -164,6 +175,19 @@ def connect():
 @sio.on("disconnect")
 def disconnect():
     print(f"Client disconnected")
+
+
+@sio.on("watch_robot_status")
+def watch_robot_status(enabled):
+    if enabled is True:
+        join_room(ROBOT_STATUS_ROOM)
+    elif enabled is False:
+        leave_room(ROBOT_STATUS_ROOM)
+
+
+@sio.on("poll_robot_diagnostics")
+def poll_robot_diagnostics(request_data):
+    return robot_diagnostics.poll(request_data)
 
 
 @sio.on("updated_ui_state")
@@ -289,13 +313,18 @@ def update_robot_status():
                 )
                 # The runner sends raspberry_status only about once a second, in a single
                 # packet: keep its fields when a newer packet without them replaces it
+                message["robot_id"] = telemetry.robot_id
+                robot_diagnostics.record(telemetry.robot_id, message)
                 previous = latest.get(telemetry.robot_id, {})
                 raspberry = {
                     **previous.get("raspberry_status", {}),
                     **message.get("raspberry_status", {}),
                 }
                 if raspberry:
-                    message["raspberry_status"] = raspberry
+                    # Utilization is only consumed by the diagnostics chart.
+                    message["raspberry_status"] = {
+                        key: value for key, value in raspberry.items() if key not in LOAD_FIELDS
+                    }
                 latest[telemetry.robot_id] = message
             except DecodeError as e:
                 print("Bad robot telemetry protobuf:", e)
@@ -307,7 +336,7 @@ def update_robot_status():
 
         now = time.time()
         if latest and now - last_emit >= ROBOT_STATUS_EMIT_INTERVAL:
-            sio.emit("update_robot_status", list(latest.values()))
+            sio.emit("update_robot_status", list(latest.values()), to=ROBOT_STATUS_ROOM)
             latest = {}
             last_emit = now
 

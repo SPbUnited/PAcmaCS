@@ -1,5 +1,5 @@
 import type Component from "../loadComponents";
-import { bus, sendMessage } from "../socketManager";
+import { bus, sendMessage, watchRobotStatus } from "../socketManager";
 import "./fb4_updates.css";
 
 // The FB4 robots' versions (raspberry_status from their runner, about once a second) and their updates through
@@ -399,14 +399,14 @@ const Fb4Updates: Component = {
       }
     });
 
-    bus.on("update_robot_status", handleTelemetry);
+    const stopWatchingRobotStatus = watchRobotStatus(handleTelemetry);
     bus.on("fb4_update", handleUpdates);
     sendMessage("send_signal", { fb4_update: { action: "list" } });
     const tick = window.setInterval(scheduleRender, 1_000);
     render();
 
     return () => {
-      bus.off("update_robot_status", handleTelemetry);
+      stopWatchingRobotStatus();
       bus.off("fb4_update", handleUpdates);
       window.clearInterval(tick);
       window.clearTimeout(renderTimer);
