@@ -4,8 +4,9 @@ import "./fb4_updates.css";
 
 // The FB4 robots' versions (raspberry_status from their runner, about once a second) and their updates through
 // PAcmaCS fb4_update (fb4_update/main.py): it serves the selected release of fb4_releases/ and drives the robots'
-// fb4-updater. The versions are the fields 11..16 of RaspberryStatus. Build makes a release there: the firmware is
-// built with PlatformIO in its checkout, then the release of the runner's checkout with it (make_release.py).
+// fb4-updater. The versions are the fields 11..16 of RaspberryStatus. Build makes a release there (make_release.py):
+// the firmware built with PlatformIO if its checkout is typed and committed to the runner's firmware/, the runner's
+// commit tagged fb4-r<N> and pushed; a test release of the working trees; or a tag's release again (Rebuild).
 
 const ROBOT_COUNT = 16;
 
@@ -59,16 +60,19 @@ interface Job {
 
 interface Build {
   runner?: string;
-  firmware?: string;
-  running?: boolean;
+  running?: string; // "build", "rebuild fb4-r3", "push fb4-r3"; "" when idle
   ok?: boolean;
   result?: string;
   time?: number;
+  unpushed?: string | null; // the tag of the last new release whose push failed
+  tags?: string[]; // fb4-r<N> of the runner, newest first
+  firmware?: string; // the runner's firmware/firmware.json
   log?: string[];
 }
 
 interface ReleaseInfo {
   name: string;
+  commit?: string;
   created?: string;
   files?: number;
   firmware?: string;
@@ -111,11 +115,18 @@ const Fb4Updates: Component = {
       <form class="fb4-updates__build">
         <label>Runner <input name="runner" placeholder="~/fb4-runner" spellcheck="false"
           aria-label="fb4-runner checkout"></label>
-        <label>Firmware <input name="firmware" placeholder="~/FootBot4_Firmware" spellcheck="false"
-          aria-label="FootBot4_Firmware checkout"></label>
+        <label>Firmware <input name="firmware" placeholder="empty: the runner's firmware/" spellcheck="false"
+          aria-label="FootBot4_Firmware checkout to build, empty to keep the runner's firmware"></label>
+        <label class="fb4-updates__check"><input type="checkbox" name="test"> test</label>
         <button type="submit">Build release</button>
       </form>
+      <form class="fb4-updates__rebuild">
+        <span class="fb4-updates__firmware"></span>
+        <label>Tag <select name="tag" aria-label="Release tag to make again"></select></label>
+        <button type="submit">Rebuild</button>
+      </form>
       <p class="fb4-updates__build-status"></p>
+      <button type="button" class="fb4-updates__push" hidden></button>
       <details class="fb4-updates__build-log"><summary>Build output</summary><pre></pre></details>
       <form class="fb4-updates__controls">
         <label>Release <select name="release" aria-label="Release to install"></select></label>
@@ -136,7 +147,13 @@ const Fb4Updates: Component = {
     const buildForm = panel.querySelector<HTMLFormElement>(".fb4-updates__build")!;
     const runnerInput = buildForm.elements.namedItem("runner") as HTMLInputElement;
     const firmwareInput = buildForm.elements.namedItem("firmware") as HTMLInputElement;
+    const testBox = buildForm.elements.namedItem("test") as HTMLInputElement;
     const buildButton = buildForm.querySelector("button")!;
+    const rebuildForm = panel.querySelector<HTMLFormElement>(".fb4-updates__rebuild")!;
+    const tagSelect = rebuildForm.elements.namedItem("tag") as HTMLSelectElement;
+    const rebuildButton = rebuildForm.querySelector("button")!;
+    const runnerFirmware = panel.querySelector<HTMLSpanElement>(".fb4-updates__firmware")!;
+    const pushButton = panel.querySelector<HTMLButtonElement>(".fb4-updates__push")!;
     const buildStatus = panel.querySelector<HTMLParagraphElement>(".fb4-updates__build-status")!;
     const buildLog = panel.querySelector<HTMLDetailsElement>(".fb4-updates__build-log")!;
     const buildPre = buildLog.querySelector("pre")!;
@@ -155,7 +172,7 @@ const Fb4Updates: Component = {
     let selected: string | null = null;
     let build: Build = {};
     let buildRequested = false; // until fb4_update reports the build running: no second click
-    let edited = false; // the paths typed here are kept over the ones fb4_update remembers
+    let edited = false; // the runner's path typed here is kept over the one fb4_update remembers
     let shownFailure: number | undefined; // the failed build whose output was opened
     let renderTimer: number | undefined;
 
@@ -189,21 +206,36 @@ const Fb4Updates: Component = {
     }
 
     function renderBuild() {
-      if (!edited) {
-        if (document.activeElement !== runnerInput) runnerInput.value = build.runner ?? "";
-        if (document.activeElement !== firmwareInput) firmwareInput.value = build.firmware ?? "";
-      }
-      const running = build.running === true || buildRequested;
+      if (!edited && document.activeElement !== runnerInput) runnerInput.value = build.runner ?? "";
+      const running = Boolean(build.running) || buildRequested;
       buildButton.disabled = running;
-      buildButton.textContent = running ? "Building…" : "Build release";
+      buildButton.textContent = build.running === "build" ? "Building…" : "Build release";
+      buildButton.title = testBox.checked
+        ? "A test release of the working trees: nothing is committed, tagged or pushed"
+        : "Commit the firmware (if its checkout is typed), tag fb4-r<N>, push and make the release";
+      const tags = build.tags ?? [];
+      if ([...tagSelect.options].map((o) => o.value).join("\n") !== tags.join("\n")) {
+        const keep = tagSelect.value;
+        tagSelect.replaceChildren(...tags.map((tag) => new Option(tag, tag)));
+        if (tags.includes(keep)) tagSelect.value = keep;
+      }
+      rebuildButton.disabled = running || tags.length === 0;
+      rebuildButton.textContent = build.running?.startsWith("rebuild") ? "Rebuilding…" : "Rebuild";
+      rebuildButton.title = "Make this tag's release again (a release made on another computer): no firmware build";
+      runnerFirmware.textContent = build.firmware ? `Runner's firmware: ${build.firmware}` : "";
+      pushButton.hidden = !build.unpushed;
+      pushButton.disabled = running;
+      pushButton.textContent = build.running?.startsWith("push") ? "Pushing…" : `Push ${build.unpushed ?? ""}`;
+
       const log = build.log ?? [];
       buildLog.hidden = log.length === 0;
       if (build.running) {
-        buildStatus.textContent = `Building: ${log[log.length - 1] ?? ""}`;
+        buildStatus.textContent = `${build.running}: ${log[log.length - 1] ?? ""}`;
         buildStatus.className = "fb4-updates__build-status fb4-updates__job--running";
       } else if (build.result) {
         buildStatus.textContent = build.result;
-        buildStatus.className = `fb4-updates__build-status fb4-updates__job--${build.ok ? "ok" : "failed"}`;
+        const state = !build.ok ? "failed" : build.unpushed ? "warn" : "ok";
+        buildStatus.className = `fb4-updates__build-status fb4-updates__job--${state}`;
         if (!build.ok && build.time !== shownFailure) {
           shownFailure = build.time;
           buildLog.open = true; // the compiler's errors
@@ -235,7 +267,8 @@ const Fb4Updates: Component = {
       const info = releases.find((r) => r.name === selected);
       releaseInfo.textContent = info
         ? `Serving ${info.name}: ${info.files ?? "?"} files, firmware ${info.firmware ?? "?"} (${crc(info.firmware_crc)})`
-          + (info.created ? `, made ${info.created}` : "")
+          + (info.commit ? `, commit ${info.commit.slice(0, 7)}` : info.created ? `, made ${info.created}` : "")
+          + (info.name.startsWith("test-") ? " — a test release of this computer" : "")
         : releases.length
           ? "fb4_update serves no release: select one"
           : "No release in fb4_releases/: build one above";
@@ -316,20 +349,37 @@ const Fb4Updates: Component = {
       scheduleRender();
     }
 
-    for (const input of [runnerInput, firmwareInput]) input.addEventListener("input", () => { edited = true; });
-    buildForm.addEventListener("submit", (event) => {
-      event.preventDefault();
+    runnerInput.addEventListener("input", () => { edited = true; });
+    testBox.addEventListener("change", render);
+
+    function buildCommand(action: string, extra: Record<string, unknown>): boolean {
       const runner = runnerInput.value.trim();
-      const firmware = firmwareInput.value.trim();
-      if (!runner || !firmware) {
-        buildStatus.textContent = "Type the checkouts of fb4-runner and of the firmware";
+      if (!runner) {
+        buildStatus.textContent = "Type the checkout of fb4-runner";
         buildStatus.className = "fb4-updates__build-status fb4-updates__job--failed";
-        return;
+        return false;
       }
       buildRequested = true;
       edited = false;
-      sendMessage("send_signal", { fb4_update: { action: "build", runner, firmware } });
+      sendMessage("send_signal", { fb4_update: { action, runner, ...extra } });
       render();
+      return true;
+    }
+
+    buildForm.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const firmware = firmwareInput.value.trim();
+      const test = testBox.checked;
+      const what = test ? "a test release of the working trees (no commit, no push)"
+        : `a release: ${firmware ? `build the firmware in ${firmware}, commit it, ` : ""}tag, push`;
+      if (window.confirm(`Make ${what}?`)) buildCommand("build", { firmware, test });
+    });
+    rebuildForm.addEventListener("submit", (event) => {
+      event.preventDefault();
+      if (tagSelect.value) buildCommand("rebuild", { tag: tagSelect.value });
+    });
+    pushButton.addEventListener("click", () => {
+      if (build.unpushed) buildCommand("push", { tag: build.unpushed });
     });
     releaseSelect.addEventListener("change", () => {
       sendMessage("send_signal", { fb4_update: { action: "select", release: releaseSelect.value } });

@@ -7,8 +7,11 @@ services:
       - /tmp:/tmp
       - /run/avahi-daemon:/run/avahi-daemon
       # fb4_update builds FB4 releases from the checkouts in the home (~/fb4-runner, ~/FootBot4_Firmware) by the
-      # same paths as on the host; PlatformIO keeps its toolchain in ~/.platformio
+      # same paths as on the host, commits and pushes them as the host's user (~/.gitconfig, ~/.ssh: ssh needs the
+      # user in /etc/passwd); PlatformIO keeps its toolchain in ~/.platformio
       - ${HOME}:${HOME}
+      - /etc/passwd:/etc/passwd:ro
+      - /etc/group:/etc/group:ro
     environment:
       - HOME=${HOME}
       - VERSION=${VERSION}

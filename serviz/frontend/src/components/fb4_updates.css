@@ -26,6 +26,42 @@
   font-family: monospace;
 }
 
+.fb4-updates__build label.fb4-updates__check {
+  flex: 0 0 auto;
+}
+
+.fb4-updates__rebuild {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-top: 8px;
+}
+
+.fb4-updates__rebuild label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.fb4-updates__firmware {
+  flex: 1 1 14rem;
+  color: #bbb;
+  font-family: monospace;
+}
+
+.fb4-updates__push {
+  margin-bottom: 8px;
+}
+
+.fb4-updates__push[hidden] {
+  display: none; /* over serviz's button display */
+}
+
+.fb4-updates__job--warn {
+  color: #f4bd6a;
+}
+
 .fb4-updates__build-status {
   margin: 8px 0 4px;
   font-family: monospace;
