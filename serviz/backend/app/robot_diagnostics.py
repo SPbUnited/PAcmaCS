@@ -1,18 +1,15 @@
-"""On-demand FB4 diagnostics plus a snapshot of the existing robot feedback."""
+"""FB4 diagnostics from the robots' telemetry: the fast part and the slow raspberry_status (about once a second)."""
 from dataclasses import dataclass, field
-from http.client import HTTPConnection, HTTPException
-import json
 from threading import Lock
 from time import monotonic, monotonic_ns
 
-ROBOT_DIAGNOSTICS_PORT = 5010
 ROBOT_STATUS_ROOM = "robot_status_subscribers"
-ROBOT_SECTIONS = frozenset({"load", "network"})
-SECTIONS = ROBOT_SECTIONS | {"temperature", "status", "ball"}
+SECTIONS = frozenset({"load", "network", "temperature", "status", "ball"})
 LOAD_FIELDS = ("cpu_percent", "memory_percent", "hailo_percent")
 TEMPERATURE_FIELDS = ("rpi_temp", "hat_temp")
 DRIVE_TEMPERATURE_FIELDS = ("pcb_temp", "motor_temp")
-MAX_RESPONSE_BYTES = 16_384
+# raspberry_status.network: a NetworkInterface per physical interface, rates since the robot's previous sample
+NETWORK_FIELDS = ("rx_bytes", "tx_bytes", "rx_packets", "tx_packets")
 
 
 def pick(source, keys):
@@ -36,24 +33,20 @@ def temperature_values(source):
     return values
 
 
-def read_robot_diagnostics(robot_id, sections):
-    connection = HTTPConnection(
-        f"fb4-{robot_id:02d}.local", ROBOT_DIAGNOSTICS_PORT, timeout=0.7
-    )
-    try:
-        connection.request("GET", "/diagnostics?sections=" + ",".join(sorted(sections)))
-        response = connection.getresponse()
-        if response.status != 200:
-            return None
-        payload = response.read(MAX_RESPONSE_BYTES + 1)
-        if len(payload) > MAX_RESPONSE_BYTES:
-            return None
-        value = json.loads(payload)
-        return value if isinstance(value, dict) else None
-    except (OSError, HTTPException, ValueError):
-        return None
-    finally:
-        connection.close()
+def network_values(source):
+    """The robot's traffic summed over its interfaces, or {} without any."""
+    interfaces = source.get("network") if isinstance(source, dict) else None
+    if not isinstance(interfaces, list):
+        return {}
+    totals = dict.fromkeys(NETWORK_FIELDS, 0.0)
+    measured = False
+    for interface in interfaces:
+        values = pick(interface, NETWORK_FIELDS)
+        for key, value in values.items():
+            if type(value) in (int, float) and value >= 0:
+                totals[key] += value
+                measured = True
+    return totals if measured else {}
 
 
 @dataclass
@@ -67,24 +60,10 @@ class Feedback:
 
 
 class RobotDiagnostics:
-    def __init__(self, async_mode, vision_feed):
+    def __init__(self, vision_feed):
         self.vision_feed = vision_feed
         self.feedback = {}
-        self.retry_after = {}
         self.lock = Lock()
-        self.fetch = read_robot_diagnostics
-        if async_mode == "eventlet":
-            from eventlet import tpool
-
-            self.fetch = lambda robot_id, sections: tpool.execute(
-                read_robot_diagnostics, robot_id, sections
-            )
-        elif async_mode.startswith("gevent"):
-            from gevent import get_hub
-
-            self.fetch = lambda robot_id, sections: get_hub().threadpool.apply(
-                read_robot_diagnostics, (robot_id, sections)
-            )
 
     def record(self, robot_id, message):
         if not 0 <= robot_id < 16:
@@ -117,13 +96,6 @@ class RobotDiagnostics:
         ):
             return {}
         sections = set(requested)
-        on_robot = sections & ROBOT_SECTIONS
-        remote = None
-        now = monotonic()
-        if on_robot and now >= self.retry_after.get(robot_id, 0):
-            remote = self.fetch(robot_id, on_robot)
-            if remote is None:
-                self.retry_after[robot_id] = monotonic() + 5
         now = monotonic()
         with self.lock:
             entry = self.feedback.get(robot_id)
@@ -137,7 +109,7 @@ class RobotDiagnostics:
             team = "yel" if request_data.get("team") == "yellow" else "blu"
             status_fields = {
                 key: value for key, value in slow.items()
-                if key not in (*LOAD_FIELDS, *TEMPERATURE_FIELDS, "drives")
+                if key not in (*LOAD_FIELDS, *TEMPERATURE_FIELDS, "drives", "network")
             }
             drives = slow.get("drives")
             if isinstance(drives, list):
@@ -161,13 +133,13 @@ class RobotDiagnostics:
         if "ball" in sections:
             result["ball"] = pick(strategy, ("ball_position",))
         if "network" in sections:
-            network = remote.get("network") if remote is not None else None
-            result["network"] = pick(network, ("boot_id", "time_ms", "interfaces"))
-        if "load" in sections:
-            values = load_values(remote.get("load") if remote is not None else slow)
+            values = network_values(slow)
             if values:
-                sample_id = str(monotonic_ns()) if remote is not None else slow_sample_id
-                result["load"] = {"sample_id": sample_id, "values": values}
+                result["network"] = {"sample_id": slow_sample_id, "values": values}
+        if "load" in sections:
+            values = load_values(slow)
+            if values:
+                result["load"] = {"sample_id": slow_sample_id, "values": values}
         if "temperature" in sections and slow_sample_id:
             result["temperature"] = {
                 "sample_id": slow_sample_id,

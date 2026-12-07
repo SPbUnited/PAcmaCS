@@ -100,7 +100,7 @@ def diagnostics_vision_feed():
     return sprite_store.fetch().get("vision_feed", {}).get("data") or ()
 
 
-robot_diagnostics = RobotDiagnostics(sio.async_mode, diagnostics_vision_feed)
+robot_diagnostics = RobotDiagnostics(diagnostics_vision_feed)
 
 
 def update_telemetry_data(data):
@@ -321,9 +321,10 @@ def update_robot_status():
                     **message.get("raspberry_status", {}),
                 }
                 if raspberry:
-                    # Utilization is only consumed by the diagnostics chart.
+                    # Utilization and network traffic are only consumed by the diagnostics charts.
                     message["raspberry_status"] = {
-                        key: value for key, value in raspberry.items() if key not in LOAD_FIELDS
+                        key: value for key, value in raspberry.items()
+                        if key not in (*LOAD_FIELDS, "network")
                     }
                 latest[telemetry.robot_id] = message
             except DecodeError as e:

@@ -1,7 +1,6 @@
 import type Component from "../loadComponents";
 import { socket } from "../socketManager";
 import { CHART_SAMPLE_INTERVAL_MS, DiagnosticsChart } from "./robot_diagnostics/chart";
-import { networkRates, readNetworkSnapshot, type NetworkSnapshot } from "./robot_diagnostics/network";
 import { batteryPercent, fields, number, ROBOT_COUNT, robotId, type Fields, type Team } from "./robot_diagnostics/telemetry";
 import "./robot_diagnostics.css";
 
@@ -151,7 +150,6 @@ const RobotDiagnostics: Component = {
               <option value="packets">Packets/s</option>
             </select>
           </div>
-          <p class="fb4-diagnostics__network-status" data-network-status role="status" hidden></p>
           <ul aria-label="Current network activity"></ul>
           <canvas role="img" aria-label="Received and sent network traffic history"></canvas>
         </section>
@@ -175,7 +173,6 @@ const RobotDiagnostics: Component = {
     const slow = panel.querySelector<HTMLDListElement>("[data-readings=status]")!;
     const ball = panel.querySelector<HTMLDListElement>("[data-readings=ball]")!;
     const networkMode = panel.querySelector<HTMLSelectElement>('select[name="network-mode"]')!;
-    const networkStatus = panel.querySelector<HTMLParagraphElement>("[data-network-status]")!;
     const cards = new Map(SECTIONS.map(section => [
       section, panel.querySelector<HTMLElement>('[data-section="' + section + '"]')!,
     ]));
@@ -187,7 +184,6 @@ const RobotDiagnostics: Component = {
     const network = new DiagnosticsChart(cards.get("network")!, NETWORK_SERIES.bytes, "B/s");
     const charts = { load, temperature: temperatures, network };
 
-    let previousNetwork: NetworkSnapshot | null = null;
     const slowSamples = new Map<string, string>();
     const pollTimers = new Set<number>();
     let generation = 0;
@@ -200,11 +196,6 @@ const RobotDiagnostics: Component = {
 
     function selectedId() {
       return robot.value === "" ? undefined : robotId(Number(robot.value));
-    }
-
-    function showNetworkStatus(message: string) {
-      networkStatus.textContent = message;
-      networkStatus.hidden = message === "";
     }
 
     function renderStatus(id: number, status: Fields) {
@@ -230,12 +221,19 @@ const RobotDiagnostics: Component = {
       }, statusLabels);
     }
 
-    function renderSlowSample(section: "load" | "temperature", sample: Fields, now: number) {
+    // load, network and temperature come from the robot's slow telemetry (raspberry_status), about once a second;
+    // network: the robot's traffic since its previous sample, summed over its interfaces
+    function renderSlowSample(section: "load" | "network" | "temperature", sample: Fields, now: number) {
       if (typeof sample.sample_id !== "string" || slowSamples.get(section) === sample.sample_id) return;
       slowSamples.set(section, sample.sample_id);
       const values = fields(sample.values);
       if (section === "load") {
         load.add(now, Object.fromEntries(LOAD_SERIES.map(({ key }) => [key, number(values[key])])));
+        return;
+      }
+      if (section === "network") {
+        const keys = [...NETWORK_SERIES.bytes, ...NETWORK_SERIES.packets].map(({ key }) => key);
+        network.add(now, Object.fromEntries(keys.map(key => [key, number(values[key])])));
         return;
       }
       const temps: Record<string, number | null> = {
@@ -249,15 +247,6 @@ const RobotDiagnostics: Component = {
         temps["motor" + i] = number(drive.motor_temp);
       }
       temperatures.add(now, temps);
-    }
-
-    function renderNetwork(raw: unknown, now: number) {
-      const snapshot = readNetworkSnapshot(raw);
-      const rates = snapshot ? networkRates(previousNetwork, snapshot) : null;
-      if (rates) network.add(now, rates);
-      else if (previousNetwork) network.add(now, {});
-      previousNetwork = snapshot;
-      showNetworkStatus(!snapshot ? "Network telemetry unavailable." : rates ? "" : "Waiting for a second sample…");
     }
 
     async function poll(id: number, chosen: Section[], selectedTeam: Team, version: number, interval: number) {
@@ -276,7 +265,6 @@ const RobotDiagnostics: Component = {
       for (const section of chosen) {
         if (section === "status") renderStatus(id, fields(data.status));
         else if (section === "ball") renderBall(fields(data.ball));
-        else if (section === "network") renderNetwork(data.network, now);
         else renderSlowSample(section, fields(data[section]), now);
       }
       const timer = window.setTimeout(() => {
@@ -329,7 +317,6 @@ const RobotDiagnostics: Component = {
       const version = ++generation;
       for (const timer of pollTimers) window.clearTimeout(timer);
       pollTimers.clear();
-      if (!plan || !chosen.includes("network")) previousNetwork = null;
       if (id === undefined || !plan) return;
       const chartSections = chosen.filter(section => section in charts);
       const liveSections = chosen.filter(section => section === "status" || section === "ball");
@@ -340,12 +327,10 @@ const RobotDiagnostics: Component = {
     robot.addEventListener("change", () => {
       camera.checked = false;
       stopVideo();
-      previousNetwork = null;
       slowSamples.clear();
       for (const chart of Object.values(charts)) chart.clear();
       slow.replaceChildren();
       ball.replaceChildren();
-      showNetworkStatus("");
       sync();
     });
     team.addEventListener("change", sync);
