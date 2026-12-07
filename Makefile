@@ -94,7 +94,7 @@ post_install_docker: guard_not_mac no-sudo
 
 install_misc: guard_not_mac no-sudo
 	sudo apt update || true
-	sudo apt install -y python3-venv npm jq vite
+	sudo apt install -y python3-venv npm jq vite ffmpeg
 
 install: guard_not_mac install_misc install_docker post_install_docker
 

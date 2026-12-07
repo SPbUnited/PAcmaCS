@@ -1,0 +1,195 @@
+.fb4-diagnostics {
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  container-type: inline-size;
+  padding: 10px;
+  color: #ddd;
+}
+
+.fb4-diagnostics__controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 8px 12px;
+}
+
+.fb4-diagnostics__controls label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+
+.fb4-diagnostics__status {
+  min-height: 1.4em;
+  margin: 10px 0;
+  color: #bbb;
+}
+
+.fb4-diagnostics__preview {
+  width: 100%;
+  max-width: 640px;
+  max-height: 50vh;
+  object-fit: contain;
+  background: #111;
+}
+
+.fb4-diagnostics__readings {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  gap: 4px 16px;
+}
+
+.fb4-diagnostics [hidden] {
+  display: none;
+}
+
+.fb4-diagnostics__readings h3 {
+  margin: 8px 0;
+}
+
+.fb4-diagnostics__readings dl {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 8px;
+  margin: 0 0 12px;
+}
+
+.fb4-diagnostics__readings dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.fb4-diagnostics__controls select[name="robot"] {
+  width: 9.5rem;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.fb4-diagnostics__controls input[type="text"],
+.fb4-diagnostics__controls select,
+.fb4-diagnostics__controls button {
+  min-height: 30px;
+}
+
+.fb4-diagnostics__graphs {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 25rem), 1fr));
+  align-items: start;
+  gap: clamp(6px, 2cqi, 12px);
+  margin: 12px 0;
+}
+
+.fb4-diagnostics__graphs section,
+.fb4-diagnostics__readings section {
+  box-sizing: border-box;
+  min-width: 0;
+  padding: 12px;
+  padding: clamp(6px, 2.4cqi, 12px);
+  border: 1px solid #303846;
+  border-radius: 6px;
+  background: #1d2430;
+}
+
+.fb4-diagnostics__graphs h3,
+.fb4-diagnostics__readings h3 {
+  margin: 0 0 8px;
+  font-size: 14px;
+}
+
+.fb4-diagnostics__graphs ul {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+  gap: 4px 10px;
+  margin: 0 0 8px;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+}
+
+.fb4-diagnostics__graphs li {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.fb4-diagnostics__legend-label {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow-wrap: anywhere;
+}
+
+.fb4-diagnostics__swatch {
+  width: 8px;
+  height: 8px;
+  flex: 0 0 8px;
+  border-radius: 50%;
+}
+
+.fb4-diagnostics__value {
+  min-width: 0;
+  flex: 0 1 auto;
+  text-align: right;
+  overflow-wrap: anywhere;
+  color: #eef2f7;
+  font-variant-numeric: tabular-nums;
+}
+
+.fb4-diagnostics__graphs section {
+  container-type: inline-size;
+}
+
+.fb4-diagnostics__graphs canvas {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  height: 154px;
+  height: clamp(128px, 42cqi, 260px);
+}
+
+.fb4-diagnostics__readings dl {
+  grid-template-columns: minmax(0, 1fr) minmax(0, auto);
+  margin: 0;
+  font-size: 12px;
+}
+
+.fb4-diagnostics__readings dt {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.fb4-diagnostics__readings dd {
+  overflow-wrap: anywhere;
+  text-align: right;
+}
+
+.fb4-diagnostics__sections {
+  margin-top: 8px;
+}
+
+.fb4-diagnostics__chart-heading {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 4px 8px;
+  margin-bottom: 8px;
+}
+
+.fb4-diagnostics__chart-heading h3 {
+  margin: 0;
+}
+
+.fb4-diagnostics__network-status {
+  margin: 0 0 8px;
+  font-size: 12px;
+  color: #a5b1c0;
+}

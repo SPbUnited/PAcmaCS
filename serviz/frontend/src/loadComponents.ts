@@ -11,11 +11,12 @@ export function loadComponents() {
   const custom_modules = import.meta.glob("../../../plugins/serviz/*.ts", {
     eager: true,
   });
+  const builtInNames = new Set(result.map((component) => component.name));
   const custom_result: Component[] = [];
   console.log("Found custom components:", custom_modules);
   for (const path in custom_modules) {
     const mod: any = custom_modules[path];
-    if (mod.default) {
+    if (mod.default && !builtInNames.has(mod.default.name)) {
       custom_result.push(mod.default);
     }
   }

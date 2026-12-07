@@ -7,8 +7,8 @@ from time import monotonic, monotonic_ns
 
 ROBOT_DIAGNOSTICS_PORT = 5010
 ROBOT_STATUS_ROOM = "robot_status_subscribers"
-ROBOT_SECTIONS = frozenset({"load", "temperature", "network"})
-SECTIONS = ROBOT_SECTIONS | {"status", "ball"}
+ROBOT_SECTIONS = frozenset({"load", "network"})
+SECTIONS = ROBOT_SECTIONS | {"temperature", "status", "ball"}
 LOAD_FIELDS = ("cpu_percent", "memory_percent", "hailo_percent")
 TEMPERATURE_FIELDS = ("rpi_temp", "hat_temp")
 DRIVE_TEMPERATURE_FIELDS = ("pcb_temp", "motor_temp")
@@ -21,9 +21,14 @@ def pick(source, keys):
     return {key: source[key] for key in keys if key in source}
 
 
-def chart_values(section, source):
-    if section == "load":
-        return pick(source, LOAD_FIELDS)
+def load_values(source):
+    return {
+        key: value for key, value in pick(source, LOAD_FIELDS).items()
+        if type(value) in (int, float) and 0 <= value <= 100
+    }
+
+
+def temperature_values(source):
     values = pick(source, TEMPERATURE_FIELDS)
     drives = source.get("drives") if isinstance(source, dict) else None
     if isinstance(drives, list):
@@ -113,14 +118,12 @@ class RobotDiagnostics:
             return {}
         sections = set(requested)
         on_robot = sections & ROBOT_SECTIONS
-        remote = {}
+        remote = None
         now = monotonic()
         if on_robot and now >= self.retry_after.get(robot_id, 0):
-            response = self.fetch(robot_id, on_robot)
-            if response is None:
+            remote = self.fetch(robot_id, on_robot)
+            if remote is None:
                 self.retry_after[robot_id] = monotonic() + 5
-            else:
-                remote = response
         now = monotonic()
         with self.lock:
             entry = self.feedback.get(robot_id)
@@ -158,12 +161,16 @@ class RobotDiagnostics:
         if "ball" in sections:
             result["ball"] = pick(strategy, ("ball_position",))
         if "network" in sections:
-            result["network"] = pick(remote.get("network"), ("boot_id", "time_ms", "interfaces"))
-        remote_sample_id = str(monotonic_ns())
-        for section in sections & {"load", "temperature"}:
-            values = chart_values(section, remote.get(section))
+            network = remote.get("network") if remote is not None else None
+            result["network"] = pick(network, ("boot_id", "time_ms", "interfaces"))
+        if "load" in sections:
+            values = load_values(remote.get("load") if remote is not None else slow)
             if values:
-                result[section] = {"sample_id": remote_sample_id, "values": values}
-            elif slow_sample_id:
-                result[section] = {"sample_id": slow_sample_id, "values": chart_values(section, slow)}
+                sample_id = str(monotonic_ns()) if remote is not None else slow_sample_id
+                result["load"] = {"sample_id": sample_id, "values": values}
+        if "temperature" in sections and slow_sample_id:
+            result["temperature"] = {
+                "sample_id": slow_sample_id,
+                "values": temperature_values(slow),
+            }
         return result
