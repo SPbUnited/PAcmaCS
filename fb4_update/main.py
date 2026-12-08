@@ -6,12 +6,14 @@
       {"fb4_update": {"action": "update" | "rollback", "robots": [4, 5]}}
       {"fb4_update": {"action": "select", "release": "<name>"}}
       {"fb4_update": {"action": "list"}}
-      {"fb4_update": {"action": "build", "runner": "~/fb4-runner", "firmware": "~/FootBot4_Firmware" | "",
-                      "test": false}}
-      {"fb4_update": {"action": "rebuild" | "push", "runner": "~/fb4-runner", "tag": "fb4-r3"}}
-- build, rebuild, push: make_release.py in a thread (a new release: the firmware built if its checkout is given,
-  committed to the runner, tagged fb4-r<N>, pushed; a test one of the working trees; a tag's again), selected when
-  made. Their output and result go to serviz with the rest.
+      {"fb4_update": {"action": "build" | "deploy", "runner": "~/fb4-runner", "firmware": "~/FootBot4_Firmware" | "",
+                      "message": "fix: ..", "urgent": false, "robots": [4]}}
+      {"fb4_update": {"action": "rebuild" | "push", "runner": "~/fb4-runner", "tag": "fb4-r4-261208"}}
+- build, deploy, rebuild, push: make_release.py in a thread (a new release: uncommitted changes committed, the
+  firmware built if its checkout is given and committed to the runner when its image differs, tagged
+  fb4-r<N>-<YYMMDD>, pushed if it can be; an urgent one of the working trees without any check, commit or push; a
+  tag's again), selected when made. deploy then updates its robots with it; nothing when the build failed. The
+  output and result go to serviz with the rest.
 - To each robot: TCP fb4-NN.local:5557, one JSON line {"cmd", "token", "http_port"}; its progress lines come
   back and go to serviz with the releases as {"serviz": "fb4_update", "data": {...}} (serviz backend relay_data).
 
@@ -108,6 +110,7 @@ class Releases:
             except (OSError, ValueError):
                 continue
             out.append({"name": name, "commit": manifest.get("commit"), "created": manifest.get("created"),
+                        "urgent": manifest.get("urgent") is True,
                         "files": len(manifest.get("files", {})),
                         "firmware": manifest.get("firmware", {}).get("name"),
                         "firmware_crc": manifest.get("firmware", {}).get("crc32")})
@@ -225,22 +228,26 @@ class Jobs:
 
 
 class Builder:
-    """Release builds (make_release.py) one at a time from serviz: a new release, a test one, a tag's again, and the
-    push of one that couldn't be pushed. The runner's checkout typed there is kept for the next time."""
+    """Release builds (make_release.py) one at a time from serviz: a new release (and its deploy), an urgent one, a
+    tag's again, and the push of one that couldn't be pushed. The checkouts typed there are kept for the next time."""
 
-    def __init__(self, releases: Releases, runner: str, changed: threading.Event) -> None:
+    def __init__(self, releases: Releases, runner: str, firmware: str, firmware_branch: str,
+                 deploy: Callable[[list[int]], None], changed: threading.Event) -> None:
         self.releases = releases
+        self.deploy = deploy  # the robots' update with the release just made and served
         self.changed = changed
         self.saved = releases.path / "build.json"
         self.lock = threading.Lock()
-        self.runner = runner
+        self.runner, self.firmware_dir, self.firmware_branch = runner, firmware, firmware_branch
         try:
-            saved = json.loads(self.saved.read_text()).get("runner")
-            if isinstance(saved, str) and saved:
-                self.runner = saved
+            saved = json.loads(self.saved.read_text())
+            if isinstance(saved.get("runner"), str) and saved["runner"]:
+                self.runner = saved["runner"]
+            if isinstance(saved.get("firmware"), str):
+                self.firmware_dir = saved["firmware"]
         except (OSError, ValueError, AttributeError):
             pass
-        self.running = ""  # what runs: "build", "rebuild fb4-r3", "push fb4-r3"
+        self.running = ""  # what runs: "build", "deploy", "urgent deploy", "rebuild fb4-r3", "push fb4-r3"
         self.done: Optional[dict] = None  # {"ok", "result", "time"} of the last one
         self.unpushed: Optional[str] = None  # the tag of the last new release when its push failed
         self.log: list[str] = []
@@ -250,6 +257,9 @@ class Builder:
 
     def path(self) -> Path:
         return Path(self.runner).expanduser()
+
+    def firmware_path(self) -> Optional[Path]:
+        return Path(self.firmware_dir).expanduser() if self.firmware_dir.strip() else None
 
     def refresh(self) -> None:
         """The runner's release tags and firmware for the window."""
@@ -263,8 +273,9 @@ class Builder:
 
     def snapshot(self) -> dict:
         with self.lock:
-            return {"runner": self.runner, "running": self.running, **(self.done or {}), "unpushed": self.unpushed,
-                    "tags": list(self.tags), "firmware": self.firmware, "log": list(self.log)}
+            return {"runner": self.runner, "firmware_dir": self.firmware_dir, "firmware_branch": self.firmware_branch,
+                    "running": self.running, **(self.done or {}), "unpushed": self.unpushed, "tags": list(self.tags),
+                    "firmware": self.firmware, "log": list(self.log)}
 
     def say(self, line: str) -> None:
         with self.lock:
@@ -280,29 +291,42 @@ class Builder:
         self.changed.set()
 
     def start(self, command: dict) -> None:
-        """{"action": "build" | "rebuild" | "push", "runner", "firmware", "test", "tag"} from serviz."""
+        """{"action": "build" | "deploy" | "rebuild" | "push", "runner", "firmware", "message", "urgent", "robots",
+        "tag"} from serviz."""
         action, runner = command.get("action"), command.get("runner")
-        firmware, tag = command.get("firmware") or "", command.get("tag") or ""
+        firmware, tag, message = command.get("firmware") or "", command.get("tag") or "", command.get("message") or ""
+        urgent = command.get("urgent") is True
+        robots = [r for r in command.get("robots") or [] if isinstance(r, int) and 0 <= r < 16]
+        building = action in ("build", "deploy")
+        problem = None
         if not isinstance(runner, str) or not runner.strip() or not isinstance(firmware, str) \
-                or not isinstance(tag, str) or (action != "build" and not tag):
+                or not isinstance(tag, str) or not isinstance(message, str):
+            problem = f"{action}: the runner's checkout is needed"
+        elif not building and not tag:
+            problem = f"{action}: the tag is needed"
+        elif action == "deploy" and not robots:
+            problem = "deploy: tick the robots to install it on"
+        if problem:
             with self.lock:
                 if not self.running:
-                    self.done = {"ok": False, "result": f"{action}: the runner's checkout (and the tag) are needed",
-                                 "time": time.time()}
+                    self.done = {"ok": False, "result": problem, "time": time.time()}
             self.changed.set()
             return
         with self.lock:
             if self.running:
                 return
-            self.running = action if action == "build" else f"{action} {tag}"
+            self.running = (f"{'urgent ' if urgent else ''}{action}" if building else f"{action} {tag}")
             self.done, self.log, self.runner = None, [], runner.strip()
+            if building:
+                self.firmware_dir = firmware.strip()
         try:
             self.releases.path.mkdir(parents=True, exist_ok=True)
-            self.saved.write_text(json.dumps({"runner": self.runner}) + "\n")
+            self.saved.write_text(json.dumps({"runner": self.runner, "firmware": self.firmware_dir}) + "\n")
         except OSError as e:
-            self.say(f"can't keep the runner's path in {self.saved}: {e}")
+            self.say(f"can't keep the checkouts' paths in {self.saved}: {e}")
         self.changed.set()
-        target = {"build": lambda: self.build(firmware.strip(), command.get("test") is True),
+        target = {"build": lambda: self.build(message, urgent, []),
+                  "deploy": lambda: self.build(message, urgent, robots),
                   "rebuild": lambda: self.rebuild(tag), "push": lambda: self.push(tag)}[action]
         threading.Thread(target=self.guarded, args=(target,), daemon=True, name=action).start()
 
@@ -318,21 +342,26 @@ class Builder:
         self.releases.select(made.name)
         return f"made {made.name}, served now" + "".join(f"; {note}" for note in made.notes)
 
-    def build(self, firmware: str, test: bool) -> None:
-        fw = Path(firmware).expanduser() if firmware else None
-        if test:
-            self.finish(True, self.serve(make_release.test_release(self.path(), fw, self.releases.path, self.say)))
-            return
-        made = make_release.new_release(self.path(), fw, self.releases.path, self.say)
-        with self.lock:
-            self.unpushed = None if made.pushed else made.tag
-        self.finish(True, self.serve(made))
+    def build(self, message: str, urgent: bool, robots: list[int]) -> None:
+        """A release, served; then, for a deploy, installed on the robots (a release that isn't pushed too)."""
+        if urgent:
+            made = make_release.urgent_release(self.path(), self.firmware_path(), self.releases.path, self.say)
+        else:
+            made = make_release.new_release(self.path(), self.firmware_path(), self.releases.path, self.say, message,
+                                            self.firmware_branch)
+            with self.lock:
+                self.unpushed = None if made.pushed else made.tag
+        result = self.serve(made)
+        if robots:
+            self.deploy(robots)
+            result += "; installing on " + ", ".join(f"fb4-{r:02}" for r in robots)
+        self.finish(True, result)
 
     def rebuild(self, tag: str) -> None:
         self.finish(True, self.serve(make_release.rebuild(self.path(), tag, self.releases.path, self.say)))
 
     def push(self, tag: str) -> None:
-        ok, error = make_release.push(self.path(), tag, self.say)
+        ok, error = make_release.push(self.path(), tag, self.say, self.firmware_path())
         if ok:
             with self.lock:
                 if self.unpushed == tag:
@@ -350,7 +379,9 @@ def main() -> None:
     releases = Releases(ROOT / own.get("releases_dir", "fb4_releases"))
     hosts = {int(k): str(v) for k, v in (own.get("robot_hosts") or {}).items()}
     jobs = Jobs(os.environ.get("FB4_UPDATE_TOKEN", ""), int(own.get("update_port", 5557)), http_port, hosts)
-    builder = Builder(releases, str(own.get("runner_dir", "~/fb4-runner")), jobs.changed)
+    builder = Builder(releases, str(own.get("runner_dir", "~/fb4-runner")), str(own.get("firmware_dir") or ""),
+                      str(own.get("firmware_branch", make_release.FIRMWARE_BRANCH) or ""),
+                      lambda robots: [jobs.start(robot_id, "update") for robot_id in robots], jobs.changed)
 
     http_server(releases, http_port)
     print(f"fb4_update: http :{http_port}, releases {releases.path}, selected {releases.selected}"
@@ -377,7 +408,7 @@ def main() -> None:
                 elif action == "select":
                     releases.select(command.get("release"))
                     print(f"fb4_update: selected {releases.selected}", flush=True)
-                elif action in ("build", "rebuild", "push"):
+                elif action in ("build", "deploy", "rebuild", "push"):
                     builder.start(command)
                 elif action == "list":
                     builder.refresh()

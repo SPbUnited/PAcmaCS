@@ -26,8 +26,27 @@
   font-family: monospace;
 }
 
-.fb4-updates__build label.fb4-updates__check {
+.fb4-updates__build label.fb4-updates__message {
+  flex: 2 1 20rem;
+}
+
+.fb4-updates__build button {
   flex: 0 0 auto;
+  width: auto; /* over serviz's "* button" 80% */
+  margin: 0;
+  padding: 4px 12px;
+}
+
+.fb4-updates__build button.fb4-updates__urgent-button:not(:disabled) {
+  border-color: #f38e8d;
+  color: #f38e8d;
+}
+
+/* an urgent release: the working trees of one computer, in no git */
+.fb4-updates__urgent,
+.fb4-updates__robots td.fb4-updates__name.fb4-updates__urgent {
+  color: #f38e8d;
+  font-weight: 600;
 }
 
 .fb4-updates__rebuild {

@@ -34,8 +34,10 @@ fb4_update:
   http_port: 5558 # the robots download the selected release from here
   update_port: 5557 # the robots' updaters (TCP)
   releases_dir: fb4_releases
-  # Build in FB4 Updates: the runner's checkout it starts with (then the last one typed); releases are its fb4-r<N> tags
+  # Build in FB4 Updates: the checkouts it starts with (then the last ones typed); releases are fb4-r<N>-<YYMMDD> tags
   runner_dir: ~/fb4-runner
+  firmware_dir: "" # FootBot4_Firmware's checkout to build; "": the runner's firmware/ stays
+  firmware_branch: fb4/uart-canfuoco # a new release's firmware must be on it (not main: no UART control); "": any
   # robot_hosts: {4: "127.0.0.1:15557"} # instead of fb4-NN.local:update_port (tests)
 
 ether:

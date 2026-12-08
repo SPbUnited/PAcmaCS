@@ -142,13 +142,13 @@ init_npm: no-sudo
 	cd serviz/frontend && npm ci && npm run build
 
 # A FB4 release for the robots' updaters, as Build / Rebuild of serviz FB4 Updates (fb4_update/make_release.py):
-#   make fb4-release [RUNNER=~/fb4-runner] [FWREPO=~/FootBot4_Firmware]   tag fb4-r<N> and push; FWREPO: build the
-#                                                                        firmware and commit it to the runner first
-#   make fb4-release REF=fb4-r3                                          that tag's release again (no firmware build)
-#   make fb4-release TEST=1 [FWREPO=..]                                  the working trees: no commit, no push
+#   make fb4-release [RUNNER=~/fb4-runner] [FWREPO=~/FootBot4_Firmware] [MSG="fix: .."]  commit what isn't committed
+#                       (MSG), FWREPO: build the firmware, its image to the runner; tag fb4-r<N>-<YYMMDD>, push if it can
+#   make fb4-release REF=fb4-r4-261208                                   that tag's release again (no firmware build)
+#   make fb4-release URGENT=1 [FWREPO=..]                                the working trees: no check, commit or push
 RUNNER ?= ~/fb4-runner
 fb4-release: no-sudo
-	python3 fb4_update/make_release.py --runner $(RUNNER) $(if $(FWREPO),--firmware-repo $(FWREPO)) $(if $(REF),--ref $(REF)) $(if $(TEST),--test)
+	python3 fb4_update/make_release.py --runner $(RUNNER) $(if $(FWREPO),--firmware-repo $(FWREPO)) $(if $(REF),--ref $(REF)) $(if $(URGENT),--urgent) $(if $(MSG),--message "$(MSG)")
 
 build_docker: guard_not_mac no-sudo
 	@echo "${BLUE}============="

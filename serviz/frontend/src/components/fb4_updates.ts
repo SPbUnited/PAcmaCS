@@ -5,8 +5,10 @@ import "./fb4_updates.css";
 // The FB4 robots' versions (raspberry_status from their runner, about once a second) and their updates through
 // PAcmaCS fb4_update (fb4_update/main.py): it serves the selected release of fb4_releases/ and drives the robots'
 // fb4-updater. The versions are the fields 11..16 of RaspberryStatus. Build makes a release there (make_release.py):
-// the firmware built with PlatformIO if its checkout is typed and committed to the runner's firmware/, the runner's
-// commit tagged fb4-r<N> and pushed; a test release of the working trees; or a tag's release again (Rebuild).
+// uncommitted changes committed (Message), the firmware built with PlatformIO if its checkout is typed and its image
+// committed to the runner's firmware/ when it differs, the runner's commit tagged fb4-r<N>-<YYMMDD> and pushed if it
+// can be; Deploy does that and installs it on the ticked robots; Urgent deploy installs the working trees as they are
+// (no check, commit or push: fb4-urgent-<YYMMDD>-<HHMM>, marked red); Rebuild makes a tag's release again.
 
 const ROBOT_COUNT = 16;
 
@@ -60,12 +62,14 @@ interface Job {
 
 interface Build {
   runner?: string;
-  running?: string; // "build", "rebuild fb4-r3", "push fb4-r3"; "" when idle
+  firmware_dir?: string; // the firmware's checkout last typed
+  firmware_branch?: string; // the branch a new release's firmware must be on
+  running?: string; // "build", "deploy", "urgent deploy", "rebuild fb4-r3", "push fb4-r3"; "" when idle
   ok?: boolean;
   result?: string;
   time?: number;
   unpushed?: string | null; // the tag of the last new release whose push failed
-  tags?: string[]; // fb4-r<N> of the runner, newest first
+  tags?: string[]; // fb4-r<N>-<YYMMDD> of the runner, newest first
   firmware?: string; // the runner's firmware/firmware.json
   log?: string[];
 }
@@ -77,6 +81,12 @@ interface ReleaseInfo {
   files?: number;
   firmware?: string;
   firmware_crc?: number;
+  urgent?: boolean;
+}
+
+// An urgent release (make_release.py URGENT_PREFIX): the working trees of one computer, in no git
+function isUrgent(name: string | undefined): boolean {
+  return name?.startsWith("fb4-urgent-") ?? false;
 }
 
 function text(value: unknown): string | undefined {
@@ -117,8 +127,11 @@ const Fb4Updates: Component = {
           aria-label="fb4-runner checkout"></label>
         <label>Firmware <input name="firmware" placeholder="empty: the runner's firmware/" spellcheck="false"
           aria-label="FootBot4_Firmware checkout to build, empty to keep the runner's firmware"></label>
-        <label class="fb4-updates__check"><input type="checkbox" name="test"> test</label>
-        <button type="submit">Build release</button>
+        <label class="fb4-updates__message">Message <input name="message" placeholder="release: uncommitted changes"
+          aria-label="Commit message for the uncommitted changes"></label>
+        <button type="submit" value="build">Build release</button>
+        <button type="submit" value="deploy">Deploy to ticked</button>
+        <button type="submit" value="urgent" class="fb4-updates__urgent-button">Urgent deploy</button>
       </form>
       <form class="fb4-updates__rebuild">
         <span class="fb4-updates__firmware"></span>
@@ -147,8 +160,10 @@ const Fb4Updates: Component = {
     const buildForm = panel.querySelector<HTMLFormElement>(".fb4-updates__build")!;
     const runnerInput = buildForm.elements.namedItem("runner") as HTMLInputElement;
     const firmwareInput = buildForm.elements.namedItem("firmware") as HTMLInputElement;
-    const testBox = buildForm.elements.namedItem("test") as HTMLInputElement;
-    const buildButton = buildForm.querySelector("button")!;
+    const messageInput = buildForm.elements.namedItem("message") as HTMLInputElement;
+    const buildButton = buildForm.querySelector<HTMLButtonElement>("button[value=build]")!;
+    const deployButton = buildForm.querySelector<HTMLButtonElement>("button[value=deploy]")!;
+    const urgentButton = buildForm.querySelector<HTMLButtonElement>("button[value=urgent]")!;
     const rebuildForm = panel.querySelector<HTMLFormElement>(".fb4-updates__rebuild")!;
     const tagSelect = rebuildForm.elements.namedItem("tag") as HTMLSelectElement;
     const rebuildButton = rebuildForm.querySelector("button")!;
@@ -173,6 +188,7 @@ const Fb4Updates: Component = {
     let build: Build = {};
     let buildRequested = false; // until fb4_update reports the build running: no second click
     let edited = false; // the runner's path typed here is kept over the one fb4_update remembers
+    let firmwareEdited = false; // the same for the firmware's checkout
     let shownFailure: number | undefined; // the failed build whose output was opened
     let renderTimer: number | undefined;
 
@@ -191,6 +207,14 @@ const Fb4Updates: Component = {
       return [...ids].filter((id) => id >= 0 && id < ROBOT_COUNT).sort((a, b) => a - b);
     }
 
+    function robotsTicked(): number[] {
+      return [...checked].sort((a, b) => a - b);
+    }
+
+    function robotNames(ids: number[]): string {
+      return ids.map((id) => `fb4-${String(id).padStart(2, "0")}`).join(", ");
+    }
+
     function command(action: string, ids: number[]) {
       sendMessage("send_signal", { fb4_update: { action, robots: ids } });
     }
@@ -207,12 +231,21 @@ const Fb4Updates: Component = {
 
     function renderBuild() {
       if (!edited && document.activeElement !== runnerInput) runnerInput.value = build.runner ?? "";
+      if (!firmwareEdited && document.activeElement !== firmwareInput) firmwareInput.value = build.firmware_dir ?? "";
       const running = Boolean(build.running) || buildRequested;
+      const ticked = robotsTicked();
       buildButton.disabled = running;
       buildButton.textContent = build.running === "build" ? "Building…" : "Build release";
-      buildButton.title = testBox.checked
-        ? "A test release of the working trees: nothing is committed, tagged or pushed"
-        : "Commit the firmware (if its checkout is typed), tag fb4-r<N>, push and make the release";
+      buildButton.title = "Commit what isn't committed (Message), build the firmware (if its checkout is typed), "
+        + "tag fb4-r<N>-<YYMMDD>, push if it can and serve the release; robots aren't touched";
+      deployButton.disabled = running || ticked.length === 0;
+      deployButton.textContent = build.running === "deploy" ? "Deploying…" : "Deploy to ticked";
+      deployButton.title = ticked.length === 0 ? "Tick the robots to install it on"
+        : `As Build release, then install it on ${robotNames(ticked)}`;
+      urgentButton.disabled = running || ticked.length === 0;
+      urgentButton.textContent = build.running === "urgent deploy" ? "Deploying…" : "Urgent deploy";
+      urgentButton.title = ticked.length === 0 ? "Tick the robots to install it on"
+        : `The working trees as they are on ${robotNames(ticked)}: no check, commit or push`;
       const tags = build.tags ?? [];
       if ([...tagSelect.options].map((o) => o.value).join("\n") !== tags.join("\n")) {
         const keep = tagSelect.value;
@@ -260,15 +293,19 @@ const Fb4Updates: Component = {
       // "" while fb4_update serves nothing: else the select would show its first release as if it were served
       const options = ["", ...releases.map((r) => r.name)];
       if ([...releaseSelect.options].map((o) => o.value).join("\n") !== options.join("\n")) {
-        releaseSelect.replaceChildren(...options.map((name) => new Option(name || "Select a release…", name)));
+        releaseSelect.replaceChildren(...options.map((name) =>
+          new Option(name ? (isUrgent(name) ? `${name} (URGENT)` : name) : "Select a release…", name)));
         releaseSelect.options[0].disabled = true;
       }
       if (document.activeElement !== releaseSelect) releaseSelect.value = selected ?? "";
       const info = releases.find((r) => r.name === selected);
+      const urgentServed = info !== undefined && (info.urgent === true || isUrgent(info.name));
+      releaseInfo.classList.toggle("fb4-updates__urgent", urgentServed);
       releaseInfo.textContent = info
         ? `Serving ${info.name}: ${info.files ?? "?"} files, firmware ${info.firmware ?? "?"} (${crc(info.firmware_crc)})`
           + (info.commit ? `, commit ${info.commit.slice(0, 7)}` : info.created ? `, made ${info.created}` : "")
-          + (info.name.startsWith("test-") ? " — a test release of this computer" : "")
+          + (urgentServed ? " — URGENT: the working trees of this computer, not committed or pushed"
+            : info.name.startsWith("test-") ? " — a test release of this computer" : "")
         : releases.length
           ? "fb4_update serves no release: select one"
           : "No release in fb4_releases/: build one above";
@@ -302,13 +339,15 @@ const Fb4Updates: Component = {
         });
         cell(row, box);
         cell(row, `fb4-${String(id).padStart(2, "0")}`);
-        cell(row, versions.release ?? "not on the releases", "fb4-updates__name");
+        cell(row, versions.release ?? "not on the releases",
+          `fb4-updates__name${isUrgent(versions.release) ? " fb4-updates__urgent" : ""}`);
         const firmware = versions.firmware ? `${versions.firmware} (${crc(versions.firmware_crc)})` : "";
         cell(row, firmware, "fb4-updates__name");
         const detector = versions.detector_release && versions.detector_release !== versions.release
           ? versions.detector_release : (versions.detector_release ? "same" : "");
         cell(row, detector, "fb4-updates__name");
-        cell(row, versions.previous_release ?? "", "fb4-updates__name");
+        cell(row, versions.previous_release ?? "",
+          `fb4-updates__name${isUrgent(versions.previous_release) ? " fb4-updates__urgent" : ""}`);
         const state = jobText(job, versions);
         cell(row, state.text, `fb4-updates__job ${state.state ? `fb4-updates__job--${state.state}` : ""}`);
 
@@ -350,7 +389,7 @@ const Fb4Updates: Component = {
     }
 
     runnerInput.addEventListener("input", () => { edited = true; });
-    testBox.addEventListener("change", render);
+    firmwareInput.addEventListener("input", () => { firmwareEdited = true; });
 
     function buildCommand(action: string, extra: Record<string, unknown>): boolean {
       const runner = runnerInput.value.trim();
@@ -361,6 +400,7 @@ const Fb4Updates: Component = {
       }
       buildRequested = true;
       edited = false;
+      firmwareEdited = false;
       sendMessage("send_signal", { fb4_update: { action, runner, ...extra } });
       render();
       return true;
@@ -368,11 +408,26 @@ const Fb4Updates: Component = {
 
     buildForm.addEventListener("submit", (event) => {
       event.preventDefault();
+      const which = (event.submitter as HTMLButtonElement | null)?.value ?? "build";
       const firmware = firmwareInput.value.trim();
-      const test = testBox.checked;
-      const what = test ? "a test release of the working trees (no commit, no push)"
-        : `a release: ${firmware ? `build the firmware in ${firmware}, commit it, ` : ""}tag, push`;
-      if (window.confirm(`Make ${what}?`)) buildCommand("build", { firmware, test });
+      const message = messageInput.value.trim();
+      const robots = robotsTicked();
+      if (which === "urgent") {
+        const sure = window.confirm(`URGENT deploy to ${robotNames(robots)}: the working trees of this computer as they`
+          + ` are${firmware ? `, the firmware of ${firmware} built as it is` : ""}. No check of branches or of the`
+          + " firmware's branch, nothing committed, tagged or pushed: the release is on this computer only. Go?");
+        if (sure) buildCommand("deploy", { firmware, urgent: true, robots });
+        return;
+      }
+      const what = `commit what isn't committed${message ? ` ("${message}")` : ""}, `
+        + `${firmware ? `build the firmware in ${firmware}, ` : ""}tag fb4-r<N>-<date>, push if it can`;
+      if (which === "deploy") {
+        if (window.confirm(`Deploy: ${what}, then install on ${robotNames(robots)}? Their runner stops for the update.`)) {
+          buildCommand("deploy", { firmware, message, robots });
+        }
+      } else if (window.confirm(`Make a release: ${what}?`)) {
+        buildCommand("build", { firmware, message });
+      }
     });
     rebuildForm.addEventListener("submit", (event) => {
       event.preventDefault();
@@ -392,9 +447,10 @@ const Fb4Updates: Component = {
     });
     form.addEventListener("submit", (event) => {
       event.preventDefault();
-      const ids = [...checked].sort((a, b) => a - b);
-      const names = ids.map((id) => `fb4-${String(id).padStart(2, "0")}`).join(", ");
-      if (ids.length && window.confirm(`Install ${selected} on ${names}? Their runner stops for the update.`)) {
+      const ids = robotsTicked();
+      const names = robotNames(ids);
+      const urgentNote = isUrgent(selected ?? undefined) ? " It is an URGENT release (not in git)." : "";
+      if (ids.length && window.confirm(`Install ${selected} on ${names}?${urgentNote} Their runner stops for the update.`)) {
         command("update", ids);
       }
     });

@@ -1,25 +1,32 @@
 """Makes FB4 releases for fb4_update: the runner's files and the STM32 firmware image, from git.
 
-A release is a commit of fb4-runner tagged fb4-r<N>: the runner's code with firmware/firmware.bin (the image that
-goes to the robots) and firmware/firmware.json (where it was built from). Any computer makes the same release of a
-tag, byte for byte, without building the firmware: the robots updated from another computer show the same versions
-and download and flash nothing anew.
+A release is a commit of fb4-runner tagged fb4-r<N>-<YYMMDD> (fb4-r1..fb4-r3: before the date was in the name): the
+runner's code with firmware/firmware.bin (the image that goes to the robots) and firmware/firmware.json (where it was
+built from). Any computer makes the same release of a tag, byte for byte, without building the firmware: the robots
+updated from another computer show the same versions and download and flash nothing anew.
 
-    make fb4-release [RUNNER=~/fb4-runner] [FWREPO=~/FootBot4_Firmware]   a new release (fb4_update: Build)
-    make fb4-release REF=fb4-r3                                          that release again (fb4_update: Rebuild)
-    make fb4-release TEST=1 [FWREPO=..]                                  a test release of the working trees
+    make fb4-release [RUNNER=~/fb4-runner] [FWREPO=~/FootBot4_Firmware] [MSG="fix: .."]  a new release (fb4_update: Build)
+    make fb4-release REF=fb4-r4-261208                                    that release again (fb4_update: Rebuild)
+    make fb4-release URGENT=1 [FWREPO=..]                                 an urgent release of the working trees
 
 A new release:
-1. the runner's checkout is on a branch with an upstream, without uncommitted changes, not behind its upstream;
-2. with FWREPO the firmware is built there (pio run -e disco_f429zi, as its CI): its checkout without uncommitted
-   changes, its commit pushed (firmware.json names it). Without FWREPO the runner's firmware/ stays as it is;
-3. a new image goes to firmware/ and is committed ("release: firmware <branch> <commit>");
-4. HEAD is tagged fb4-r<N> (its tag when it has one) and pushed with the branch at once (git push --atomic). A
-   failed push (no network) doesn't stop the release: push it later (fb4_update: Push, or this command again);
-5. fb4_releases/<tag>/ is made from the tag's tree (git, not the working tree; with the submodules at their commits).
+1. the runner's checkout is on a branch with an upstream, not behind it; with FWREPO the firmware's checkout too, on
+   FIRMWARE_BRANCH (--firmware-branch "" for any): another branch has no UART control from the RPi, the robot stands
+   and its updater rolls the release back;
+2. the firmware's uncommitted changes are committed (all of them but the ignored files, MSG or "release: uncommitted
+   changes"), it is built there (pio run -e disco_f429zi, as its CI), and its image goes to the runner's firmware/
+   when its sha256 differs from the one there (the build is reproducible: the same commit gives the same bytes);
+3. the runner's uncommitted changes and the new firmware/ are committed in one commit; a submodule with its own
+   uncommitted changes stops the release: commit them in the submodule first;
+4. HEAD is tagged fb4-r<N>-<YYMMDD> (its tag when it has one), N one more than the newest tag's;
+5. fb4_releases/<tag>/ is made from the tag's tree (git, not the working tree; with the submodules at their commits);
+6. the firmware's commit is pushed to its branch, the runner's commit and tag at once (git push --atomic). A push that
+   fails (no network, the remote moved on) doesn't stop the release: push it later (fb4_update: Push, or this
+   command again).
 
-A test release takes the working trees as they are (uncommitted changes, an image of FWREPO built as it is) and
-commits, tags and pushes nothing: test-<git describe>-<hash of its manifest>.
+An urgent release takes the working trees as they are (uncommitted changes, any branch, behind or not, the firmware of
+FWREPO built as it is) and commits, tags and pushes nothing: fb4-urgent-<YYMMDD>-<HHMM>, "urgent" in its manifest. It
+is on this computer only. The image is still checked (check_image) and a firmware that doesn't compile is no release.
 
 fb4_releases/<release>/: manifest.json, files/<path> (without the runner's release.json "exclude" prefixes, so
 without firmware/) and firmware.bin. The robots' updater (fb4-updater, its own repository) checks every path and hash
@@ -41,6 +48,7 @@ import tempfile
 import zlib
 from collections import deque
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -49,7 +57,11 @@ RULES = "release.json"  # in the runner's checkout: what a release restarts, bui
 FIRMWARE_BIN = "firmware/firmware.bin"  # in the runner's checkout: the image of its releases
 FIRMWARE_INFO = "firmware/firmware.json"  # where it was built from
 RELEASE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,127}")
-TAG = re.compile(r"fb4-r([0-9]+)")
+TAG = re.compile(r"fb4-r([0-9]+)(?:-[0-9]{6})?")  # fb4-r<N>-<YYMMDD>; fb4-r1..fb4-r3 were made without the date
+URGENT_PREFIX = "fb4-urgent-"  # + <YYMMDD>-<HHMM>: an urgent release of the working trees, never in git
+# The firmware with the RPi's UART control: on another branch (main) the runner gets no telemetry frames, the robot
+# stands and its updater rolls the release back
+FIRMWARE_BRANCH = "fb4/uart-canfuoco"
 PIO_ENV = "disco_f429zi"  # the firmware's platformio.ini and CI (.github/workflows/release.yml)
 
 # STM32F429ZI, as check_image of fb4-updater's stm32.py and fb4-runner's src/utils/flash_firmware.py
@@ -68,8 +80,9 @@ class ReleaseError(ValueError):
 class Made:
     name: str
     path: Path
-    tag: Optional[str] = None  # None for a test release
-    pushed: Optional[bool] = None  # None: nothing to push (a test release)
+    tag: Optional[str] = None  # None for an urgent release
+    pushed: Optional[bool] = None  # None: nothing to push (an urgent release)
+    urgent: bool = False
     notes: list[str] = field(default_factory=list)  # what the window shows with the result
 
 
@@ -103,6 +116,38 @@ def git_maybe(repo: Path, *args: str) -> Optional[str]:
 def dirty(repo: Path) -> list[str]:
     """Uncommitted changes and untracked files (not the ignored ones), as git status --porcelain."""
     return [line for line in git(repo, "status", "--porcelain").splitlines() if line]
+
+
+def dirty_submodules(repo: Path) -> list[str]:
+    """Submodules with uncommitted changes of their own: the repository's commit can't take them."""
+    paths = (git_maybe(repo, "config", "-f", ".gitmodules", "--get-regexp", r"\.path$") or "").splitlines()
+    return [path for line in paths if (path := line.split(" ", 1)[-1]) and (repo / path / ".git").exists()
+            and dirty(repo / path)]
+
+
+def commit_all(repo: Path, subject: str, log: Log, body: str = "") -> bool:
+    """All uncommitted changes of the checkout but the ignored files, in one commit; False when there were none."""
+    if not dirty(repo):
+        return False
+    if subs := dirty_submodules(repo):
+        raise ReleaseError(f"{repo}: the submodule {', '.join(subs)} has uncommitted changes of its own: commit them "
+                           "there first, or make an urgent release")
+    git(repo, "add", "--all")
+    files = git(repo, "diff", "--cached", "--name-only").splitlines()
+    if not files:
+        return False
+    listed = "\n".join(f"- {f}" for f in files[:30]) + (f"\n- and {len(files) - 30} more" if len(files) > 30 else "")
+    git(repo, "commit", "--quiet", "-m", subject, "-m", (body + "\n\n" if body else "") + listed)
+    log(f"committed in {repo}: {subject}")
+    for f in files:
+        log(f"  {f}")
+    return True
+
+
+def behind(repo: Path, remote: str, remote_branch: str) -> int:
+    if git_maybe(repo, "rev-parse", "--verify", "-q", f"{remote}/{remote_branch}") is None:
+        return 0
+    return int(git(repo, "rev-list", "--count", f"HEAD..{remote}/{remote_branch}") or 0)
 
 
 def upstream(repo: Path) -> tuple[str, str, str]:
@@ -172,7 +217,7 @@ def firmware_info(repo: Path, image: bytes) -> dict:
     branch = git_maybe(repo, "symbolic-ref", "--short", "-q", "HEAD") or "detached"
     commit = git(repo, "rev-parse", "HEAD")
     remote = git_maybe(repo, "config", f"branch.{branch}.remote") or "origin"
-    changed = " +changes" if dirty(repo) else ""  # only in a test release
+    changed = " +changes" if dirty(repo) else ""  # only in an urgent release
     return {"repo": https_url(git_maybe(repo, "remote", "get-url", remote) or str(repo)), "branch": branch,
             "commit": commit, "name": f"{branch} {commit[:7]}{changed}", "sha256": hashlib.sha256(image).hexdigest(),
             "size": len(image), "crc32": zlib.crc32(image)}
@@ -257,9 +302,9 @@ def entry(path: Path) -> dict:
     return {"sha256": h.hexdigest(), "size": path.stat().st_size, "exec": os.access(path, os.X_OK)}
 
 
-def write_release(src: Path, files: list[str], image: bytes, fw_name: str, name: Optional[str], commit: Optional[str],
-                  releases: Path, log: Log) -> tuple[str, Path]:
-    """fb4_releases/<name>/ (name None: test-<describe>-<hash of the manifest>); the same one is kept."""
+def write_release(src: Path, files: list[str], image: bytes, fw_name: str, name: str, commit: Optional[str],
+                  releases: Path, log: Log, urgent: bool = False) -> tuple[str, Path]:
+    """fb4_releases/<name>/; the same one is kept. An urgent one whose name is taken by another gets -2, -3, .."""
     releases.mkdir(parents=True, exist_ok=True)
     tmp = Path(tempfile.mkdtemp(prefix=".make-", dir=releases))
     try:
@@ -272,18 +317,22 @@ def write_release(src: Path, files: list[str], image: bytes, fw_name: str, name:
                                  "crc32": zlib.crc32(image)}}
         if commit:
             manifest["commit"] = commit
-        if name is None:
-            digest = hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest()[:8]
-            name = f"test-{git_maybe(src, 'describe', '--tags', '--always', '--dirty') or 'unknown'}-{digest}"
-        if not RELEASE_ID.fullmatch(name):
-            raise ReleaseError(f"bad release name {name!r}: letters, digits and ._+- only")
-        manifest = {"release": name, **manifest}
-        target = releases / name
-        if (target / "manifest.json").is_file():
-            if json.loads((target / "manifest.json").read_text()) == manifest:
+        if urgent:
+            manifest["urgent"] = True
+        base = name
+        for n in range(2, 100):
+            if not RELEASE_ID.fullmatch(name):
+                raise ReleaseError(f"bad release name {name!r}: letters, digits and ._+- only")
+            target = releases / name
+            if not (target / "manifest.json").is_file():
+                break
+            if json.loads((target / "manifest.json").read_text()) == {"release": name, **manifest}:
                 log(f"{name} is in {releases} already")
                 return name, target
-            raise ReleaseError(f"{target} exists with other files: remove it")
+            if not urgent:
+                raise ReleaseError(f"{target} exists with other files: remove it")
+            name = f"{base}-{n}"
+        manifest = {"release": name, **manifest}
         (tmp / "manifest.json").write_text(json.dumps(manifest, indent=1, sort_keys=True))
         shutil.rmtree(target, ignore_errors=True)  # a broken one
         os.replace(tmp, target)
@@ -294,82 +343,128 @@ def write_release(src: Path, files: list[str], image: bytes, fw_name: str, name:
 
 
 def release_tags(runner: Path) -> list[str]:
-    """fb4-r<N> tags of the runner, newest first."""
+    """fb4-r<N>[-<YYMMDD>] tags of the runner, newest first."""
     tags = [t for t in (git_maybe(runner, "tag", "--list", "fb4-r*") or "").split() if TAG.fullmatch(t)]
-    return sorted(tags, key=lambda t: int(TAG.fullmatch(t).group(1)), reverse=True)
+    return sorted(tags, key=lambda t: (int(TAG.fullmatch(t).group(1)), t), reverse=True)
 
 
-def push(runner: Path, tag: str, log: Log) -> tuple[bool, str]:
-    """The tag and its commit to the upstream branch of the checkout, both or none (--atomic)."""
+def next_tag(runner: Path, now: datetime) -> str:
+    tags = release_tags(runner)
+    number = int(TAG.fullmatch(tags[0]).group(1)) + 1 if tags else 1
+    return f"fb4-r{number}-{now:%y%m%d}"
+
+
+def push_firmware(firmware_repo: Path, commit: str, branch: str, log: Log) -> tuple[bool, str]:
+    """The firmware's commit (named in firmware.json) to its branch, unless a remote branch has it already."""
+    try:
+        if git_maybe(firmware_repo, "cat-file", "-e", f"{commit}^{{commit}}") is None:
+            return False, f"the firmware's commit {commit[:7]} isn't in {firmware_repo}"
+        if git(firmware_repo, "branch", "--remotes", "--contains", commit):
+            return True, ""
+        remote = git_maybe(firmware_repo, "config", f"branch.{branch}.remote") or "origin"
+        merge = git_maybe(firmware_repo, "config", f"branch.{branch}.merge") or f"refs/heads/{branch}"
+        git(firmware_repo, "push", "--quiet", remote, f"{commit}:{merge}")
+        log(f"pushed the firmware's {commit[:7]} to {remote}/{merge.removeprefix('refs/heads/')}")
+        return True, ""
+    except ReleaseError as e:
+        log(f"firmware not pushed: {e}")
+        return False, f"firmware: {e}"
+
+
+def push(runner: Path, tag: str, log: Log, firmware_repo: Optional[Path] = None) -> tuple[bool, str]:
+    """The firmware's commit of the tag (with its checkout), then the tag and its commit to the upstream branch of
+    the runner's checkout, both or none (--atomic). Each is tried: one failing doesn't keep the other back."""
+    errors = []
+    if firmware_repo is not None:
+        try:
+            info = json.loads(git(runner, "show", f"{tag}:{FIRMWARE_INFO}"))
+            ok, error = push_firmware(firmware_repo, str(info["commit"]), str(info.get("branch", "")), log)
+            if not ok:
+                errors.append(error)
+        except (ReleaseError, ValueError, KeyError, TypeError) as e:
+            errors.append(f"firmware: no {FIRMWARE_INFO} in {tag}: {e}")
     try:
         branch, remote, remote_branch = upstream(runner)
         commit = git(runner, "rev-parse", f"{tag}^{{commit}}")
         git(runner, "push", "--atomic", "--quiet", remote, f"{commit}:refs/heads/{remote_branch}", f"refs/tags/{tag}")
         log(f"pushed {tag} and {branch} to {remote}/{remote_branch}")
-        return True, ""
     except ReleaseError as e:
         error = str(e)
         if "already exists" in error or "rejected" in error and "tags/" in error:
             error += f" — {tag} was made elsewhere too: git tag -d {tag}, git pull, build again"
+        elif "rejected" in error or "fetch first" in error or "non-fast-forward" in error:
+            error += " — the branch moved on: git pull, then Push (or build again)"
         log(f"not pushed: {error}")
-        return False, error
+        errors.append(error)
+    return not errors, "; ".join(errors)
 
 
-def new_release(runner: Path, firmware_repo: Optional[Path], releases: Path, log: Log) -> Made:
+def new_release(runner: Path, firmware_repo: Optional[Path], releases: Path, log: Log, message: str = "",
+                firmware_branch: str = FIRMWARE_BRANCH, now: Optional[datetime] = None) -> Made:
+    now = now or datetime.now()
+    message = " ".join(message.split())  # one line: it's a commit's subject
     check_runner(runner)
     branch, remote, remote_branch = upstream(runner)
-    if changes := dirty(runner):
-        raise ReleaseError(f"{runner} has uncommitted changes ({', '.join(c[3:] for c in changes[:5])}): commit "
-                           "them, or make a test release")
     online = fetch(runner, remote, log)
-    behind = int(git(runner, "rev-list", "--count", f"HEAD..{remote}/{remote_branch}") or 0) \
-        if git_maybe(runner, "rev-parse", "--verify", "-q", f"{remote}/{remote_branch}") else 0
-    if behind:
-        raise ReleaseError(f"{branch} is {behind} commits behind {remote}/{remote_branch}: git pull first")
+    if n := behind(runner, remote, remote_branch):
+        raise ReleaseError(f"{branch} is {n} commits behind {remote}/{remote_branch}: git pull first (or an urgent "
+                           "release)")
     notes = [] if online else ["origin wasn't reachable: the tag may clash with one made elsewhere"]
+    if subs := dirty_submodules(runner):  # before the firmware's commit: the release would stop after it
+        raise ReleaseError(f"{runner}: the submodule {', '.join(subs)} has uncommitted changes of its own: commit "
+                           "them there first, or make an urgent release")
 
+    firmware_changed = None  # the new firmware's name when it goes to firmware/
     if firmware_repo is not None:
-        if changes := dirty(firmware_repo):
-            raise ReleaseError(f"{firmware_repo} has uncommitted changes ({', '.join(c[3:] for c in changes[:5])}): "
-                               "commit and push them, or make a test release")
-        fw_branch = git_maybe(firmware_repo, "symbolic-ref", "--short", "-q", "HEAD")
-        fetch(firmware_repo, git_maybe(firmware_repo, "config", f"branch.{fw_branch}.remote") or "origin", log)
-        if not git(firmware_repo, "branch", "--remotes", "--contains", "HEAD"):
-            raise ReleaseError(f"the firmware's commit {git(firmware_repo, 'rev-parse', '--short', 'HEAD')} isn't "
-                               f"pushed: firmware.json would name a commit nobody else has (git push in "
-                               f"{firmware_repo})")
+        fw_branch, fw_remote, fw_remote_branch = upstream(firmware_repo)
+        if firmware_branch and fw_branch != firmware_branch:
+            raise ReleaseError(f"{firmware_repo} is on {fw_branch}, the robots need {firmware_branch} (UART control "
+                               f"from the RPi): git checkout {firmware_branch}, or an urgent release")
+        fetch(firmware_repo, fw_remote, log)
+        if n := behind(firmware_repo, fw_remote, fw_remote_branch):
+            raise ReleaseError(f"{firmware_repo}: {fw_branch} is {n} commits behind {fw_remote}/{fw_remote_branch}: "
+                               "git pull first (or an urgent release)")
+        if commit_all(firmware_repo, message or "release: uncommitted changes", log,
+                      "Committed by the FB4 release build (PAcmaCS make_release) with the files below."):
+            notes.append("the firmware's changes committed")
         image = build_firmware(firmware_repo, log).read_bytes()
         check_image(image)
         info = firmware_info(firmware_repo, image)
-        old = None
         try:
-            old = json.loads((runner / FIRMWARE_INFO).read_text())
-        except (OSError, ValueError):
-            pass
-        if old == info:
-            log(f"firmware {info['name']}: the same as in {FIRMWARE_BIN}")
+            old = (runner / FIRMWARE_BIN).read_bytes()
+        except OSError:
+            old = None
+        if old == image:
+            log(f"firmware {info['name']}: the same image as in {FIRMWARE_BIN}, kept")
         else:
             (runner / FIRMWARE_BIN).parent.mkdir(exist_ok=True)
             (runner / FIRMWARE_BIN).write_bytes(image)
             (runner / FIRMWARE_INFO).write_text(json.dumps(info, indent=1) + "\n")
-            git(runner, "add", FIRMWARE_BIN, FIRMWARE_INFO)
-            git(runner, "commit", "--quiet", "-m", f"release: firmware {info['name']}",
-                "-m", f"{info['repo']}/commit/{info['commit']}, crc32 {info['crc32']:08x}")
-            log(f"committed firmware {info['name']} to {branch}")
+            firmware_changed = info
             notes.append(f"firmware {info['name']} committed")
+
+    runner_changes = [c[3:] for c in dirty(runner) if not c[3:].startswith("firmware/")]
+    if firmware_changed and not runner_changes:
+        subject = message or f"release: firmware {firmware_changed['name']}"
+    else:
+        subject = message or "release: uncommitted changes" + (
+            f" and firmware {firmware_changed['name']}" if firmware_changed else "")
+    body = (f"firmware {firmware_changed['repo']}/commit/{firmware_changed['commit']}, crc32 "
+            f"{firmware_changed['crc32']:08x}" if firmware_changed else "")
+    if commit_all(runner, subject, log, body) and runner_changes:
+        notes.append("the runner's changes committed")
 
     commit = git(runner, "rev-parse", "HEAD")
     tag = next((t for t in release_tags(runner) if git(runner, "rev-parse", f"{t}^{{commit}}") == commit), None)
     if tag is None:
-        tags = release_tags(runner)
-        tag = f"fb4-r{int(TAG.fullmatch(tags[0]).group(1)) + 1 if tags else 1}"
+        tag = next_tag(runner, now)
         _, info = read_firmware(runner)
         git(runner, "tag", "-a", tag, "-m", f"FB4 release {tag}: firmware {info.get('name')}")
         log(f"tagged {git(runner, 'rev-parse', '--short', 'HEAD')} {tag}")
     else:
         log(f"HEAD is {tag} already")
     made = rebuild(runner, tag, releases, log, fetch_first=False)
-    made.pushed, error = push(runner, tag, log)
+    made.pushed, error = push(runner, tag, log, firmware_repo)
     made.notes = notes + ([] if made.pushed else [f"NOT pushed: {error}"])
     return made
 
@@ -379,7 +474,7 @@ def rebuild(runner: Path, tag: str, releases: Path, log: Log, fetch_first: bool 
     if not (runner / ".git").exists():
         raise ReleaseError(f"{runner}: not a git checkout of fb4-runner")
     if not TAG.fullmatch(tag):
-        raise ReleaseError(f"{tag!r} is not a release tag (fb4-r<N>)")
+        raise ReleaseError(f"{tag!r} is not a release tag (fb4-r<N>-<YYMMDD>)")
     if fetch_first:
         fetch(runner, git_maybe(runner, "config", "remote.pushDefault") or "origin", log)
     commit = git_maybe(runner, "rev-parse", "--verify", "-q", f"{tag}^{{commit}}")
@@ -395,8 +490,11 @@ def rebuild(runner: Path, tag: str, releases: Path, log: Log, fetch_first: bool 
     return Made(name, path, tag)
 
 
-def test_release(runner: Path, firmware_repo: Optional[Path], releases: Path, log: Log) -> Made:
-    """The working trees as they are; nothing is committed, tagged or pushed."""
+def urgent_release(runner: Path, firmware_repo: Optional[Path], releases: Path, log: Log,
+                   now: Optional[datetime] = None) -> Made:
+    """The working trees as they are: no checks of branches, upstreams or uncommitted changes; nothing is committed,
+    tagged or pushed. Only a firmware that compiles and passes check_image."""
+    now = now or datetime.now()
     check_runner(runner)
     if firmware_repo is not None:
         image = build_firmware(firmware_repo, log).read_bytes()
@@ -406,9 +504,10 @@ def test_release(runner: Path, firmware_repo: Optional[Path], releases: Path, lo
         image, info = read_firmware(runner)
         fw_name = str(info.get("name"))
     rules = read_rules(runner)
-    name, path = write_release(runner, working_files(runner, rules.get("exclude", [])), image, fw_name, None, None,
-                               releases, log)
-    return Made(name, path, notes=["test release: nothing committed or pushed"])
+    name, path = write_release(runner, working_files(runner, rules.get("exclude", [])), image, fw_name,
+                               f"{URGENT_PREFIX}{now:%y%m%d-%H%M}", None, releases, log, urgent=True)
+    log(f"URGENT release {name}: the working trees of this computer, nothing committed or pushed")
+    return Made(name, path, urgent=True, notes=["URGENT: the working trees, nothing committed or pushed"])
 
 
 def main() -> int:
@@ -417,9 +516,13 @@ def main() -> int:
     parser.add_argument("--firmware-repo", type=Path,
                         help="the firmware's checkout: build it with PlatformIO for the release; "
                              "without it the runner's firmware/ stays")
+    parser.add_argument("--firmware-branch", default=FIRMWARE_BRANCH,
+                        help=f"the branch the firmware's checkout must be on (default {FIRMWARE_BRANCH}; \"\": any)")
+    parser.add_argument("--message", default="", help="the subject of the commits of uncommitted changes")
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--test", action="store_true", help="a test release of the working trees: no commit, no push")
-    mode.add_argument("--ref", help="make the release of this tag (fb4-r<N>) again, no firmware build")
+    mode.add_argument("--urgent", action="store_true",
+                      help="an urgent release of the working trees: no checks, no commit, no push")
+    mode.add_argument("--ref", help="make the release of this tag (fb4-r<N>-<YYMMDD>) again, no firmware build")
     parser.add_argument("--releases", type=Path, default=RELEASES_DIR)
     args = parser.parse_args()
     runner = args.runner.expanduser()
@@ -427,10 +530,10 @@ def main() -> int:
     try:
         if args.ref:
             made = rebuild(runner, args.ref, args.releases, print)
-        elif args.test:
-            made = test_release(runner, firmware, args.releases, print)
+        elif args.urgent:
+            made = urgent_release(runner, firmware, args.releases, print)
         else:
-            made = new_release(runner, firmware, args.releases, print)
+            made = new_release(runner, firmware, args.releases, print, args.message, args.firmware_branch)
     except (OSError, ReleaseError, subprocess.CalledProcessError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
