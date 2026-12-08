@@ -37,9 +37,20 @@
   padding: 4px 12px;
 }
 
-.fb4-updates__build button.fb4-updates__urgent-button:not(:disabled) {
-  border-color: #f38e8d;
-  color: #f38e8d;
+.fb4-updates__build button.fb4-updates__urgent-button {
+  border: 1px solid #c62828;
+  background: #c62828;
+  color: #fff;
+  font-weight: 600;
+}
+
+.fb4-updates__build button.fb4-updates__urgent-button:hover:not(:disabled) {
+  border-color: #e53935;
+  background: #e53935;
+}
+
+.fb4-updates__build button.fb4-updates__urgent-button:disabled {
+  opacity: 0.5; /* still red: no robot ticked, or a build runs */
 }
 
 /* an urgent release: the working trees of one computer, in no git */
